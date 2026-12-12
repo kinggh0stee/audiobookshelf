@@ -92,6 +92,7 @@ describe('PluginController', () => {
     }
     PluginManager.enabled = true
     PluginManager.pluginsPath = '/plugins'
+    PluginManager.loadError = null
     PluginManager.plugins = [plugin, { dirname: 'broken', path: '/plugins/broken', manifest: null, module: null, instance: null, error: 'manifest.json not found' }]
   })
 
@@ -99,6 +100,7 @@ describe('PluginController', () => {
     sinon.restore()
     PluginManager.enabled = false
     PluginManager.plugins = []
+    PluginManager.loadError = null
     await Database.sequelize.close()
   })
 
@@ -140,10 +142,20 @@ describe('PluginController', () => {
       const res = makeRes()
       await PluginController.getAll({ user: adminUser }, res)
       expect(res.body.pluginsPath).to.equal('/plugins')
+      expect(res.body.loadError).to.be.null
       expect(res.body.plugins.map((p) => [p.dirname, p.isLoaded])).to.deep.equal([
         ['example', true],
         ['broken', false]
       ])
+    })
+
+    it('should include why no plugins were loaded', async () => {
+      PluginManager.plugins = []
+      PluginManager.loadError = 'No plugins were loaded: the plugins folder "/plugins" overlaps the library folder "/"'
+      const res = makeRes()
+      await PluginController.getAll({ user: adminUser }, res)
+      expect(res.body.loadError).to.equal(PluginManager.loadError)
+      expect(res.body.plugins).to.deep.equal([])
     })
   })
 

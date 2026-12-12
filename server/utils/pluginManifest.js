@@ -8,13 +8,18 @@ const semver = require('semver')
  * keys are filled in, so the rest of the server (and the web client) can rely
  * on their shape.
  *
- * @see docs/plugins.md
+ * @see docs/plugins/README.md
  */
 
 const PLUGIN_ID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const KEY_REGEX = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
 
 const FORM_FIELD_TYPES = ['text', 'textarea', 'password', 'number', 'checkbox', 'select']
+const TEXT_FIELD_TYPES = ['text', 'textarea', 'password']
+/** Text values can be at most this long unless the field sets maxLength */
+const DEFAULT_TEXT_MAX_LENGTH = 10000
+/** Highest maxLength a field can set */
+const TEXT_MAX_LENGTH_LIMIT = 100000
 const EXTENSION_TARGETS = ['item.detail.actions']
 const ACCOUNT_TYPES = ['root', 'admin', 'user', 'guest']
 
@@ -32,6 +37,7 @@ const ACCOUNT_TYPES = ['root', 'admin', 'user', 'guest']
  * @property {boolean} required
  * @property {*} default
  * @property {PluginFormFieldOption[]} [options] only for select
+ * @property {number} [maxLength] only for text, textarea and password (defaults to DEFAULT_TEXT_MAX_LENGTH)
  *
  * @typedef PluginExtensionPrompt
  * @property {string|null} message
@@ -53,7 +59,7 @@ const ACCOUNT_TYPES = ['root', 'admin', 'user', 'guest']
  * @property {string} name
  * @property {string} version
  * @property {string|null} description
- * @property {string|null} author
+ * @property {string|null} owner
  * @property {string|null} repositoryUrl
  * @property {string|null} documentationUrl
  * @property {string|null} requiredServerVersion
@@ -168,6 +174,13 @@ function validateFormFields(formFields, path, errors) {
     if (field.required !== undefined && typeof field.required !== 'boolean') {
       errors.push(`"${fieldPath}.required" must be a boolean`)
     }
+    if (field.maxLength !== undefined && field.maxLength !== null) {
+      if (!TEXT_FIELD_TYPES.includes(field.type)) {
+        errors.push(`"${fieldPath}.maxLength" is only allowed for ${TEXT_FIELD_TYPES.join(', ')} fields`)
+      } else if (!Number.isInteger(field.maxLength) || field.maxLength < 1 || field.maxLength > TEXT_MAX_LENGTH_LIMIT) {
+        errors.push(`"${fieldPath}.maxLength" must be a whole number from 1 to ${TEXT_MAX_LENGTH_LIMIT}`)
+      }
+    }
 
     /** @type {PluginFormFieldOption[]} */
     let options = []
@@ -202,10 +215,15 @@ function validateFormFields(formFields, path, errors) {
       default: null
     }
     if (field.type === 'select') normalizedField.options = options
+    if (TEXT_FIELD_TYPES.includes(field.type)) normalizedField.maxLength = field.maxLength ?? DEFAULT_TEXT_MAX_LENGTH
 
     if (field.default !== undefined && field.default !== null) {
       if (!isValidValueForField(normalizedField, field.default)) {
         errors.push(`"${fieldPath}.default" does not match the field type "${field.type}"`)
+        return
+      }
+      if (normalizedField.maxLength && field.default.length > normalizedField.maxLength) {
+        errors.push(`"${fieldPath}.default" is longer than maxLength (${normalizedField.maxLength})`)
         return
       }
       normalizedField.default = field.default
@@ -342,7 +360,7 @@ function validatePluginManifest(manifest) {
     name: manifest.name,
     version: manifest.version,
     description: optionalString(manifest.description, 'description', errors),
-    author: optionalString(manifest.author, 'author', errors),
+    owner: optionalString(manifest.owner, 'owner', errors),
     repositoryUrl: optionalUrl(manifest.repositoryUrl, 'repositoryUrl', errors),
     documentationUrl: optionalUrl(manifest.documentationUrl, 'documentationUrl', errors),
     requiredServerVersion,
@@ -438,6 +456,11 @@ function validateFormValues(formFields, input) {
         errors.push(`"${field.label}" is required`)
         continue
       }
+      const maxLength = field.maxLength || DEFAULT_TEXT_MAX_LENGTH
+      if (value.length > maxLength) {
+        errors.push(`"${field.label}" must be at most ${maxLength} characters`)
+        continue
+      }
       values[field.name] = value
     }
   }
@@ -447,6 +470,8 @@ function validateFormValues(formFields, input) {
 
 module.exports = {
   FORM_FIELD_TYPES,
+  DEFAULT_TEXT_MAX_LENGTH,
+  TEXT_MAX_LENGTH_LIMIT,
   EXTENSION_TARGETS,
   ACCOUNT_TYPES,
   validatePluginManifest,
