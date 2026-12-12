@@ -143,11 +143,15 @@
 
     <modals-podcast-episode-feed v-model="showPodcastEpisodeFeed" :library-item="libraryItem" :episodes="podcastFeedEpisodes" :download-queue="episodeDownloadsQueued" :episodes-downloading="episodesDownloading" />
     <modals-bookmarks-modal v-model="showBookmarksModal" :bookmarks="bookmarks" :playback-rate="1" :library-item-id="libraryItemId" hide-create @select="selectBookmark" />
+    <modals-plugin-extension-modal v-model="showPluginExtensionModal" :plugin-extension="selectedPluginExtension" :entity-id="libraryItemId" />
   </div>
 </template>
 
 <script>
+import pluginExtensionsMixin from '@/mixins/pluginExtensions'
+
 export default {
+  mixins: [pluginExtensionsMixin],
   async asyncData({ store, params, app, redirect, route }) {
     if (!store.state.user.user) {
       return redirect(`/login?redirect=${route.path}`)
@@ -173,6 +177,8 @@ export default {
   },
   data() {
     return {
+      showPluginExtensionModal: false,
+      selectedPluginExtension: null,
       resettingProgress: false,
       isProcessingReadUpdate: false,
       fetchingRSSFeed: false,
@@ -430,7 +436,18 @@ export default {
         })
       }
 
+      this.pluginExtensions.forEach((pluginExtension, index) => {
+        items.push({
+          text: pluginExtension.extension.label,
+          action: 'plugin',
+          data: index
+        })
+      })
+
       return items
+    },
+    pluginExtensions() {
+      return this.$store.getters['getPluginExtensions']('item.detail.actions')
     }
   },
   methods: {
@@ -776,6 +793,17 @@ export default {
       } else if (action === 'share') {
         this.$store.commit('setSelectedLibraryItem', this.libraryItem)
         this.$store.commit('globals/setShareModal', this.mediaItemShare)
+      } else if (action === 'plugin') {
+        this.pluginExtensionClick(this.pluginExtensions[data])
+      }
+    },
+    pluginExtensionClick(pluginExtension) {
+      if (!pluginExtension) return
+      if (pluginExtension.extension.prompt) {
+        this.selectedPluginExtension = pluginExtension
+        this.showPluginExtensionModal = true
+      } else {
+        this.runPluginExtensionAction(pluginExtension, this.libraryItemId)
       }
     }
   },
