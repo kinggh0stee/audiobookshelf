@@ -9,7 +9,11 @@ const TaskManager = require('./TaskManager')
 const ShareManager = require('./ShareManager')
 const RssFeedManager = require('./RssFeedManager')
 const { version: serverVersion } = require('../../package.json')
+const { isSameOrSubPath } = require('../utils/fileUtils')
 const { validatePluginManifest, validateFormValues, getDefaultFormValues } = require('../utils/pluginManifest')
+
+/** A plugin init that takes longer than this is marked as failed so the server can start */
+const DEFAULT_INIT_TIMEOUT_MS = 30000
 
 /**
  * @typedef {import('../utils/pluginManifest').PluginManifest} PluginManifest
@@ -58,16 +62,42 @@ const { validatePluginManifest, validateFormValues, getDefaultFormValues } = req
 
 const isPlainObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value)
 
+/**
+ * @param {string} path
+ * @returns {Promise<string>} the real path, or the resolved path when it does not exist
+ */
+const realpathOrResolve = (path) => fs.realpath(path).catch(() => Path.resolve(path))
+
+/**
+ * Reject with `message` if `promise` has not settled after `ms`
+ *
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {number} ms
+ * @param {string} message
+ * @returns {Promise<T>}
+ */
+function withTimeout(promise, ms, message) {
+  let timer = null
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
+
 class PluginManager {
   constructor() {
     /** Plugins are opt-in with env ALLOW_PLUGINS=1 */
     this.enabled = false
     /** @type {string|null} */
     this.pluginsPath = null
+    /** @type {string|null} Why no plugins were loaded, shown to admins */
+    this.loadError = null
     /** @type {PluginEntry[]} Every folder found in the plugins directory, including ones that failed to load */
     this.plugins = []
     /** @type {import('./PodcastManager')|null} */
     this.podcastManager = null
+    this.initTimeoutMs = DEFAULT_INIT_TIMEOUT_MS
   }
 
   /** @returns {PluginEntry[]} */
@@ -90,10 +120,13 @@ class PluginManager {
    * @param {import('./PodcastManager')} [options.podcastManager]
    * @param {string} [options.pluginsPath] Defaults to {MetadataPath}/plugins
    * @param {boolean} [options.enabled] Defaults to env ALLOW_PLUGINS=1
+   * @param {number} [options.initTimeoutMs] How long each plugin init can take
    */
-  async init({ podcastManager = null, pluginsPath = null, enabled = process.env.ALLOW_PLUGINS === '1' } = {}) {
+  async init({ podcastManager = null, pluginsPath = null, enabled = process.env.ALLOW_PLUGINS === '1', initTimeoutMs = DEFAULT_INIT_TIMEOUT_MS } = {}) {
     this.enabled = !!enabled
     this.plugins = []
+    this.loadError = null
+    this.initTimeoutMs = initTimeoutMs
     if (!this.enabled) {
       Logger.debug('[PluginManager] Plugins are not enabled (set ALLOW_PLUGINS=1 to enable)')
       return
@@ -106,7 +139,23 @@ class PluginManager {
     try {
       await fs.ensureDir(this.pluginsPath)
     } catch (error) {
+      this.loadError = `Failed to create the plugins folder: ${error.message}`
       Logger.error(`[PluginManager] Failed to create plugins directory "${this.pluginsPath}"`, error)
+      return
+    }
+
+    // Users with upload permission can write files inside library folders
+    let libraryFolderPath = null
+    try {
+      libraryFolderPath = await this.getLibraryFolderOverlappingPluginsPath()
+    } catch (error) {
+      this.loadError = `Failed to check the plugins folder against library folders: ${error.message}`
+      Logger.error(`[PluginManager] ${this.loadError}`)
+      return
+    }
+    if (libraryFolderPath) {
+      this.loadError = `No plugins were loaded: the plugins folder "${this.pluginsPath}" overlaps the library folder "${libraryFolderPath}". Users who can upload can write files in library folders, so the two must not overlap.`
+      Logger.error(`[PluginManager] ${this.loadError}`)
       return
     }
 
@@ -121,6 +170,25 @@ class PluginManager {
     }
 
     Logger.info(`[PluginManager] ${this.loadedPlugins.length} of ${this.plugins.length} plugin(s) loaded`)
+  }
+
+  /**
+   * Plugins must not load from a folder that is inside a library folder, or that contains one,
+   * because users who can upload can write files there.
+   *
+   * @returns {Promise<string|null>} path of the first library folder that overlaps the plugins folder
+   */
+  async getLibraryFolderOverlappingPluginsPath() {
+    const pluginsRealPath = await realpathOrResolve(this.pluginsPath)
+    const libraryFolders = await Database.libraryFolderModel.findAll({ attributes: ['path'] })
+    for (const libraryFolder of libraryFolders) {
+      if (!libraryFolder.path) continue
+      const folderRealPath = await realpathOrResolve(libraryFolder.path)
+      if (isSameOrSubPath(folderRealPath, pluginsRealPath) || isSameOrSubPath(pluginsRealPath, folderRealPath)) {
+        return libraryFolder.path
+      }
+    }
+    return null
   }
 
   /**
@@ -248,7 +316,8 @@ class PluginManager {
     }
 
     try {
-      await plugin.module.init(this.getContext(plugin))
+      const initPromise = Promise.resolve().then(() => plugin.module.init(this.getContext(plugin)))
+      await withTimeout(initPromise, this.initTimeoutMs, `timed out after ${this.initTimeoutMs / 1000} seconds`)
       Logger.info(`[PluginManager] Initialized plugin "${manifest.name}" v${manifest.version}`)
     } catch (error) {
       plugin.error = `init failed: ${error?.message || error}`
@@ -396,7 +465,7 @@ class PluginManager {
       name: manifest?.name || plugin.dirname,
       version: manifest?.version || null,
       description: manifest?.description || null,
-      author: manifest?.author || null,
+      owner: manifest?.owner || null,
       repositoryUrl: manifest?.repositoryUrl || null,
       documentationUrl: manifest?.documentationUrl || null,
       isLoaded: this.isLoaded(plugin),

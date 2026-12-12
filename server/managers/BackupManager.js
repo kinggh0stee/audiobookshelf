@@ -16,6 +16,7 @@ const { getFileSize } = require('../utils/fileUtils')
 const Backup = require('../objects/Backup')
 const CacheManager = require('./CacheManager')
 const NotificationManager = require('./NotificationManager')
+const PluginManager = require('./PluginManager')
 
 class BackupManager {
   constructor() {
@@ -256,6 +257,11 @@ class BackupManager {
 
     // Reset api cache, set hooks again
     await apiCacheManager.reset()
+
+    // Reconnecting the db removed any model hooks that plugins added in init
+    if (PluginManager.loadedPlugins.length) {
+      Logger.warn(`[BackupManager] Restart the server so plugins run init again with the restored database`)
+    }
 
     // Clear metadata cache
     await CacheManager.purgeAll()

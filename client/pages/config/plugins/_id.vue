@@ -13,7 +13,7 @@
         <p v-if="plugin.version" class="text-sm text-gray-300 ml-2">v{{ plugin.version }}</p>
       </template>
 
-      <p v-if="plugin.author" class="text-sm text-gray-300 mb-2">{{ $strings.LabelAuthor }}: {{ plugin.author }}</p>
+      <p v-if="plugin.owner" class="text-sm text-gray-300 mb-2">{{ $strings.LabelAuthor }}: {{ plugin.owner }}</p>
       <p v-if="plugin.description" class="text-gray-200 mb-4">{{ plugin.description }}</p>
 
       <div v-if="plugin.documentationUrl || plugin.repositoryUrl" class="flex flex-wrap items-center mb-4 text-sm">
@@ -46,7 +46,7 @@ export default {
     if (!store.getters['user/getIsAdminOrUp'] || !store.getters['getPluginsEnabled']) {
       return redirect('/config')
     }
-    const plugin = await app.$axios.$get(`/api/plugins/${params.id}`).catch((error) => {
+    const plugin = await app.$axios.$get(`/api/plugins/${encodeURIComponent(params.id)}`).catch((error) => {
       console.error('Failed to get plugin', error)
       return null
     })
@@ -92,7 +92,7 @@ export default {
       if (this.saving) return
       this.saving = true
       try {
-        const data = await this.$axios.$post(`/api/plugins/${this.plugin.id}/config`, { config: this.newConfig })
+        const data = await this.$axios.$post(`/api/plugins/${encodeURIComponent(this.plugin.id)}/config`, { config: this.newConfig })
         this.plugin = data.plugin
         this.resetChanges()
         this.$toast.success(data.message || this.$strings.ToastPluginConfigSaved)
