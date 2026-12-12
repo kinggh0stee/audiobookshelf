@@ -117,6 +117,14 @@ export default {
         }
       ]
 
+      if (this.$store.getters['getPluginsEnabled']) {
+        configRoutes.push({
+          id: 'config-plugins',
+          title: this.$strings.HeaderPlugins,
+          path: '/config/plugins'
+        })
+      }
+
       if (this.currentLibraryId) {
         configRoutes.push({
           id: 'library-stats',
