@@ -6,6 +6,8 @@ export const state = () => ({
   Source: null,
   versionData: null,
   serverSettings: null,
+  // null when plugins are not enabled on the server, otherwise plugins with extensions available to the user
+  plugins: null,
   playbackSessionId: null,
   streamLibraryItem: null,
   streamEpisodeId: null,
@@ -61,6 +63,23 @@ export const getters = {
   getHomeBookshelfView: (state) => {
     if (!state.serverSettings || isNaN(state.serverSettings.homeBookshelfView)) return Constants.BookshelfView.STANDARD
     return state.serverSettings.homeBookshelfView
+  },
+  getPluginsEnabled: (state) => Array.isArray(state.plugins),
+  /**
+   * Plugin extensions for a target (e.g. "item.detail.actions")
+   * @returns {{ pluginId: string, pluginName: string, extension: Object }[]}
+   */
+  getPluginExtensions: (state) => (target) => {
+    if (!Array.isArray(state.plugins)) return []
+    return state.plugins.flatMap((plugin) =>
+      (plugin.extensions || [])
+        .filter((extension) => extension.target === target)
+        .map((extension) => ({
+          pluginId: plugin.id,
+          pluginName: plugin.name,
+          extension
+        }))
+    )
   }
 }
 
@@ -155,6 +174,9 @@ export const mutations = {
   setServerSettings(state, settings) {
     if (!settings) return
     state.serverSettings = settings
+  },
+  setPlugins(state, plugins) {
+    state.plugins = Array.isArray(plugins) ? plugins : null
   },
   setPlaybackSessionId(state, playbackSessionId) {
     state.playbackSessionId = playbackSessionId

@@ -1,0 +1,62 @@
+{
+  "id": "4f0e7e0c-5b52-4c38-9a5f-2b8a1f0d6c11",
+  "name": "Example Plugin",
+  "version": "1.0.0",
+  "author": "audiobookshelf",
+  "description": "Lets users report problems with an item and can notify a webhook when someone finishes an item. A starting point for writing your own plugin.",
+  "requiredServerVersion": ">=2.38.0",
+  "config": {
+    "description": "Reports are kept in the server logs. Set a webhook URL to also send them, as JSON, to another service.",
+    "formFields": [
+      {
+        "name": "webhookUrl",
+        "type": "text",
+        "label": "Webhook URL",
+        "placeholder": "https://example.com/hooks/audiobookshelf",
+        "description": "Reports and finished notifications are sent here with a POST request"
+      },
+      {
+        "name": "notifyOnFinished",
+        "type": "checkbox",
+        "label": "Notify the webhook when a user finishes an item",
+        "default": false
+      }
+    ]
+  },
+  "extensions": [
+    {
+      "name": "reportItem",
+      "target": "item.detail.actions",
+      "label": "Report an issue",
+      "prompt": {
+        "message": "What is wrong with this item?",
+        "formFields": [
+          {
+            "name": "issue",
+            "type": "select",
+            "label": "Issue",
+            "required": true,
+            "default": "metadata",
+            "options": [
+              { "value": "metadata", "label": "Wrong metadata" },
+              { "value": "audio", "label": "Audio problem" },
+              { "value": "chapters", "label": "Missing or wrong chapters" },
+              { "value": "other", "label": "Other" }
+            ]
+          },
+          {
+            "name": "details",
+            "type": "textarea",
+            "label": "Details"
+          }
+        ]
+      }
+    },
+    {
+      "name": "showReportCount",
+      "target": "item.detail.actions",
+      "label": "Show issue reports",
+      "restrictToAccountTypes": ["admin", "root"]
+    }
+  ]
+}
