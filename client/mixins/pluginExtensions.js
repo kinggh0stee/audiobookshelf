@@ -28,7 +28,7 @@ export default {
      */
     async runPluginExtensionAction(pluginExtension, entityId, data = {}) {
       try {
-        const result = await this.$axios.$post(`/api/plugins/${pluginExtension.pluginId}/action`, {
+        const result = await this.$axios.$post(`/api/plugins/${encodeURIComponent(pluginExtension.pluginId)}/action`, {
           extension: pluginExtension.extension.name,
           entityId,
           data

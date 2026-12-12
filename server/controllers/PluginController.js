@@ -28,6 +28,7 @@ class PluginController {
   async getAll(req, res) {
     res.json({
       pluginsPath: PluginManager.pluginsPath,
+      loadError: PluginManager.loadError,
       plugins: PluginManager.plugins.map((plugin) => PluginManager.toJSONForAdmin(plugin))
     })
   }
