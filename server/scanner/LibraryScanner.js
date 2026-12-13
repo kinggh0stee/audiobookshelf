@@ -3,6 +3,7 @@ const Path = require('path')
 const packageJson = require('../../package.json')
 const Logger = require('../Logger')
 const SocketAuthority = require('../SocketAuthority')
+const ServerEvents = require('../ServerEvents')
 const Database = require('../Database')
 const fs = require('../libs/fsExtra')
 const fileUtils = require('../utils/fileUtils')
@@ -85,8 +86,10 @@ class LibraryScanner {
 
     Logger.info(`[LibraryScanner] Starting${forceRescan ? ' (forced)' : ''} library scan ${libraryScan.id} for ${libraryScan.libraryName}`)
 
+    let scanStatus = 'failed'
     try {
       const canceled = await this.scanLibrary(libraryScan, forceRescan)
+      scanStatus = canceled ? 'canceled' : 'completed'
       libraryScan.setComplete()
 
       Logger.info(`[LibraryScanner] Library scan "${libraryScan.id}" ${canceled ? 'canceled after' : 'completed in'} ${libraryScan.elapsedTimestamp} | ${libraryScan.resultStats}`)
@@ -131,6 +134,7 @@ class LibraryScanner {
     this.librariesScanning = this.librariesScanning.filter((lid) => lid !== library.id)
 
     TaskManager.taskFinished(task)
+    ServerEvents.emit('library.scanFinished', () => ({ libraryId: library.id, libraryName: library.name, status: scanStatus, results: libraryScan.scanResults }))
 
     libraryScan.saveLog()
   }

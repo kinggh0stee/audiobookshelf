@@ -15,6 +15,7 @@ const uploadPath = require('../utils/uploadPath')
 const { sanitize } = require('../utils/htmlSanitizer')
 
 const TaskManager = require('../managers/TaskManager')
+const PluginManager = require('../managers/PluginManager')
 const adminStats = require('../utils/queries/adminStats')
 
 /**
@@ -695,6 +696,11 @@ class MiscController {
     if (!req.user.isAdminOrUp) {
       Logger.error(`[MiscController] Non-admin user "${req.user.username}" attempted to update auth settings`)
       return res.sendStatus(403)
+    }
+    // While plugins are on, the root user decides what code runs on the server, and these settings decide who can log in as root
+    if (PluginManager.enabled && !req.user.isRoot) {
+      Logger.warn(`[MiscController] User "${req.user.username}" cannot change the authentication settings while plugins are on`)
+      return res.status(403).send('Only the root user can change the authentication settings while plugins are on')
     }
 
     const settingsUpdate = req.body

@@ -29,16 +29,55 @@ describe('Migration v3.1.0-create-plugins-table', () => {
 
       expect(await queryInterface.tableExists('plugins')).to.be.true
       const columns = await queryInterface.describeTable('plugins')
-      expect(Object.keys(columns)).to.have.members(['id', 'name', 'version', 'config', 'extraData', 'createdAt', 'updatedAt'])
+      expect(Object.keys(columns)).to.have.members(['id', 'name', 'version', 'config', 'extraData', 'isEnabled', 'approvedHash', 'source', 'createdAt', 'updatedAt'])
 
       Plugin.init(sequelize)
+      expect(Object.keys(columns)).to.have.members(Object.keys(Plugin.getAttributes()))
       const id = 'e6205690-916c-4add-9a2b-2548266996ef'
-      await Plugin.create({ id, name: 'example', version: '1.0.0', config: { enable: true } })
+      await Plugin.create({ id, name: 'example', version: '1.0.0', config: { enable: true }, source: { type: 'repository' } })
       const plugin = await Plugin.findByPk(id)
       expect(plugin.config).to.deep.equal({ enable: true })
+      expect(plugin.source).to.deep.equal({ type: 'repository' })
+      expect(plugin.isEnabled).to.be.false
 
       expect(logger.info.calledWith('[3.1.0 migration] UPGRADE BEGIN: 3.1.0-create-plugins-table')).to.be.true
       expect(logger.info.calledWith('[3.1.0 migration] UPGRADE END: 3.1.0-create-plugins-table')).to.be.true
+    })
+
+    it('should add missing columns to a plugins table made by a development version', async () => {
+      const DataTypes = sequelize.Sequelize.DataTypes
+      await queryInterface.createTable('plugins', {
+        id: { type: DataTypes.UUID, primaryKey: true },
+        name: DataTypes.STRING,
+        version: DataTypes.STRING,
+        config: DataTypes.JSON,
+        extraData: DataTypes.JSON,
+        createdAt: { type: DataTypes.DATE, allowNull: false },
+        updatedAt: { type: DataTypes.DATE, allowNull: false }
+      })
+      await queryInterface.bulkInsert('plugins', [{ id: 'e6205690-916c-4add-9a2b-2548266996ef', name: 'old', version: '1.0.0', createdAt: new Date(), updatedAt: new Date() }])
+
+      await up({ context: { queryInterface, logger } })
+
+      const columns = await queryInterface.describeTable('plugins')
+      expect(Object.keys(columns)).to.include.members(['isEnabled', 'approvedHash', 'source'])
+      Plugin.init(sequelize)
+      const plugin = await Plugin.findByPk('e6205690-916c-4add-9a2b-2548266996ef')
+      expect(plugin.isEnabled).to.be.false
+      expect(plugin.approvedHash).to.be.null
+    })
+
+    it('Plugin.addMissingColumns should add the same columns', async () => {
+      const DataTypes = sequelize.Sequelize.DataTypes
+      await queryInterface.createTable('plugins', {
+        id: { type: DataTypes.UUID, primaryKey: true },
+        name: DataTypes.STRING,
+        createdAt: { type: DataTypes.DATE, allowNull: false },
+        updatedAt: { type: DataTypes.DATE, allowNull: false }
+      })
+      Plugin.init(sequelize)
+      expect(await Plugin.addMissingColumns()).to.have.members(['version', 'config', 'extraData', 'isEnabled', 'approvedHash', 'source'])
+      expect(await Plugin.addMissingColumns()).to.deep.equal([])
     })
 
     it('should be idempotent', async () => {

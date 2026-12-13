@@ -1,29 +1,169 @@
 # Plugins (experimental)
 
-Plugins add features to Audiobookshelf that do not belong in the core server. This implements the design proposed in [discussion #3744](https://github.com/advplyr/audiobookshelf/discussions/3744). The plugin API is experimental and will change.
+Plugins add features to Audiobookshelf that do not belong in the core server. This implements the design proposed in [discussion #3744](https://github.com/advplyr/audiobookshelf/discussions/3744). The plugin system is experimental: plugins written for plugin API version 1 keep working while the server supports that version, but everything else can change.
 
-> **Security:** plugins run inside the server process with full access to the database, the file system and the network. A broken plugin can stop the server. Only install plugins you trust.
+> **Security:** plugins run inside the server process with full access to the database, the file system and the network. A broken plugin can stop the server. Only install plugins, and only add plugin repositories, that you trust.
 >
-> Users with upload permission can write files in library folders. The server refuses uploads whose real destination, after following symlinks, is inside the plugins folder, even when plugins are off. It also loads no plugins when the plugins folder is inside a library folder or contains one. Keep the metadata folder outside your library folders.
+> Users with upload permission can write files in library folders. The server refuses uploads whose real destination, after following symlinks, is inside a plugins folder, even when plugins are off. It also loads no plugins when a plugins folder is inside a library folder or contains one. Keep the metadata folder outside your library folders.
+
+- [Enabling plugins](#enabling-plugins)
+- [Managing plugins](#managing-plugins)
+- [Plugin repositories](#plugin-repositories)
+- [Writing a plugin](#writing-a-plugin)
+- [HTTP API](#http-api)
+- [Not done yet](#not-done-yet)
 
 ## Enabling plugins
 
 Plugins are off by default. To turn them on, set the environment variable `ALLOW_PLUGINS=1`. In development, add `AllowPlugins: true` to the config exported by `dev.js`.
 
-When plugins are on, admins see a **Plugins** page in the settings of the web client. The web client screens are a separate change in [audiobookshelf-client-react](https://github.com/audiobookshelf/audiobookshelf-client-react). Without them, plugins are managed with the [HTTP API](#api).
+When plugins are on, admins see a **Plugins** page in the settings of the web client. The web client screens are a separate change in [audiobookshelf-client-react](https://github.com/audiobookshelf/audiobookshelf-client-react). Without them, plugins are managed with the [HTTP API](#http-api).
 
-## Installing a plugin
+| Environment variable | Description                                                                                                     |
+| -------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `ALLOW_PLUGINS`      | `1` turns plugins on                                                                                            |
+| `DEV_PLUGINS_PATH`   | A second plugins folder, for plugin development. See [Development plugins folder](#development-plugins-folder). |
 
-1. Put the plugin folder in `{metadata}/plugins/`, for example `/metadata/plugins/example-plugin/`. The folder name does not matter; plugins are identified by the `id` in their manifest.
-2. Restart the server.
+## Managing plugins
 
-Plugins are loaded when the server starts. The Plugins page lists every folder found, with the reason for any plugin that failed to load.
+The Plugins page has three tabs:
 
-A plugin's settings are stored in the `plugins` table and are kept if the plugin folder is removed, so reinstalling a plugin keeps its settings.
+- **Installed**: every plugin folder the server found, with its status.
+- **Available**: plugins in the plugin repositories you added, to install or update.
+- **Repositories**: the plugin repositories.
 
-See [`example-plugin`](example-plugin) for a working plugin.
+Admins can see all of it and change plugin settings. Only the root user can install, update, enable, disable, reload and uninstall plugins, and add or remove repositories. None of it needs a server restart.
 
-## Plugin folder
+| Status         | Meaning                                                                                                         |
+| -------------- | --------------------------------------------------------------------------------------------------------------- |
+| Running        | The plugin's `init` finished, and its extensions and event handlers are active                                  |
+| Starting       | `init` is running                                                                                               |
+| Disabled       | Stopped by the root user. It stays stopped after a restart.                                                     |
+| Needs approval | Plugin files the root user has not approved yet. The plugin's code has not run.                                 |
+| Failed         | The plugin could not be read or started: invalid manifest, missing `index.js`, `init` threw or took too long, … |
+
+### Approval
+
+The server never runs plugin code that the root user has not approved. When a plugin is enabled, the server stores a sha256 hash of all its files (`.git` folders are skipped; at most 20,000 files and 512 MB). Every time the plugin starts or is reloaded, the server hashes the files again. If they changed, for example because someone copied a different version into the plugins folder, the plugin does not start and shows **Needs approval** until the root user approves the new files.
+
+The approve button sends the hash that the page showed. If the files changed after the page loaded, the server refuses, so the files that get approved are the ones that were checked.
+
+Plugins installed from a repository by the root user are approved when they are installed. Plugins in the development plugins folder need no approval.
+
+### Installing a plugin by hand
+
+1. Put the plugin folder in `{metadata}/plugins/`, for example `/metadata/plugins/example-plugin/`. The folder name does not matter: plugins are identified by the `id` in their manifest.
+2. As the root user, click **Reload All** on the Plugins page, or restart the server.
+3. Check the plugin's files, then click **Approve & Enable**.
+
+### Reloading, disabling and uninstalling
+
+- **Reload** stops a plugin, reads its files again and starts it. Use it after changing a plugin's files.
+- **Reload All** does the same for every plugin, and finds plugin folders that were added or removed.
+- **Disable** stops a plugin. It stays stopped until it is enabled again.
+- **Uninstall** stops a plugin and deletes its folder. Its settings and stored data are kept, so installing it again brings them back, unless you choose to delete them too.
+
+### Backups and authentication settings
+
+While plugins are on, only the root user can create, download, restore or upload backups, change the backup folder, or change the authentication settings. Each of these could let an admin log in as the root user, who decides what code runs on the server:
+
+- A backup holds the secret the server signs logins with, and everyone's sessions.
+- Restoring a backup replaces every user, the root user included, and a backup is a database file that anyone can edit.
+- The authentication settings decide who can log in, with which OpenID Connect provider, and how its accounts are matched to users.
+
+Admins can still see the list of backups and delete backups.
+
+A restore keeps which plugins are approved and enabled, where they were installed from, and the list of plugin repositories, as they were before the restore. Plugin settings and stored data come from the backup. A plugin that was not in the database before the restore needs approval again. After the restore, all plugins are stopped and started again.
+
+### Development plugins folder
+
+Set `DEV_PLUGINS_PATH` to a folder to load plugins from it too. Plugins in it run without approval, so you can change their code and click **Reload**. They cannot be uninstalled from the web client. Use it only on development servers: anyone who can write to that folder can run code on the server.
+
+## Plugin repositories
+
+A plugin repository is a JSON file, the repository index, that lists plugins and where to download them. It can be hosted anywhere that serves files over https, such as GitHub Pages.
+
+To use one, the root user adds the URL of its index on the **Repositories** tab. Its plugins then show on the **Available** tab, with their versions and changelogs. **Install** downloads the chosen version, checks it and starts it:
+
+1. The zip is downloaded, and its sha256 must match the one in the index.
+2. Its `manifest.json` must have the `id` and `version` that the index lists.
+3. The plugin folder is replaced, the files are approved and the plugin starts. If an update fails to start, the previous version is put back.
+
+A plugin is updated only from the repository it was installed from, so another repository cannot replace it with a plugin that reuses its id. To switch repositories, uninstall the plugin first. A plugin that was copied into the plugins folder by hand can be replaced by installing it from a repository.
+
+Indexes are cached for 15 minutes. **Refresh** on the Available tab downloads them again.
+
+> Repositories served over http are marked on the Repositories tab: anyone on the network path can change the index, and with it the plugins you install. The sha256 in the index does not help when the index itself can be changed.
+
+### Repository index
+
+See [`repository.example.json`](repository.example.json).
+
+```json
+{
+  "name": "My Plugins",
+  "description": "Plugins by me",
+  "plugins": [
+    {
+      "id": "4f0e7e0c-5b52-4c38-9a5f-2b8a1f0d6c11",
+      "name": "Example Plugin",
+      "owner": "you",
+      "description": "What the plugin does",
+      "repositoryUrl": "https://github.com/you/abs-example-plugin",
+      "documentationUrl": "https://github.com/you/abs-example-plugin#readme",
+      "releases": [
+        {
+          "version": "1.0.0",
+          "apiVersion": 1,
+          "requiredServerVersion": ">=3.1.0",
+          "downloadUrl": "releases/example-plugin-1.0.0.zip",
+          "sha256": "9f2c…",
+          "changelog": "First release",
+          "releasedAt": "2026-12-01"
+        }
+      ]
+    }
+  ]
+}
+```
+
+| Key                                           | Required | Description                                                     |
+| --------------------------------------------- | -------- | --------------------------------------------------------------- |
+| `name`                                        | yes      | Name of the repository                                          |
+| `description`                                 | no       |                                                                 |
+| `plugins`                                     | yes      | Array of plugins                                                |
+| `plugins[].id`                                | yes      | The `id` in the plugin's manifest                               |
+| `plugins[].name`                              | yes      |                                                                 |
+| `plugins[].owner`, `description`              | no       |                                                                 |
+| `plugins[].repositoryUrl`, `documentationUrl` | no       | http(s) URLs, linked on the Available tab                       |
+| `plugins[].releases`                          | yes      | Array of releases, in any order                                 |
+| `releases[].version`                          | yes      | semver version. Must match the `version` in the zip's manifest. |
+| `releases[].apiVersion`                       | no       | Plugin API version the release uses. Defaults to `0`.           |
+| `releases[].requiredServerVersion`            | no       | semver range of the server versions the release works with      |
+| `releases[].downloadUrl`                      | yes      | URL of the zip, absolute or relative to the index URL           |
+| `releases[].sha256`                           | yes      | sha256 of the zip, in hex, for example from `sha256sum`         |
+| `releases[].changelog`                        | no       | Shown under the version                                         |
+| `releases[].releasedAt`                       | no       | Date, for example `2026-12-01`                                  |
+
+Entries that are not valid are skipped and listed on the Repositories tab. Releases that need another server version or plugin API version are listed, with the reason, but cannot be installed.
+
+The zip holds the plugin folder's files, with `manifest.json` and `index.js` either at the root of the zip or in a single folder at the root, as in the zips GitHub makes of a repository.
+
+| Limit                      |                   |
+| -------------------------- | ----------------- |
+| Repositories               | 50                |
+| Index download             | 5 MB, 15 seconds  |
+| Plugins in an index        | 1,000             |
+| Releases per plugin        | 100               |
+| Zip download               | 100 MB, 5 minutes |
+| Files in a zip             | 10,000            |
+| Size of the files in a zip | 300 MB            |
+
+Downloads follow up to 5 redirects. An https index that redirects to http is refused. Zips can be served over http, because the sha256 from the index protects them. Zip entries with `..` or absolute paths are refused, and symlinks in a zip are not created.
+
+## Writing a plugin
+
+See [`example-plugin`](example-plugin) for a working plugin that uses most of the plugin API.
 
 ```
 example-plugin/
@@ -32,13 +172,14 @@ example-plugin/
 └── ...             any other files the plugin needs
 ```
 
-## manifest.json
+### manifest.json
 
 ```json
 {
   "id": "4f0e7e0c-5b52-4c38-9a5f-2b8a1f0d6c11",
   "name": "Example Plugin",
   "version": "1.0.0",
+  "apiVersion": 1,
   "owner": "you",
   "description": "What the plugin does",
   "repositoryUrl": "https://github.com/you/abs-example-plugin",
@@ -52,18 +193,19 @@ example-plugin/
 }
 ```
 
-| Key                     | Required | Description                                                                               |
-| ----------------------- | -------- | ----------------------------------------------------------------------------------------- |
-| `id`                    | yes      | A UUID that identifies the plugin. Generate it once and never change it.                  |
-| `name`                  | yes      | Display name                                                                              |
-| `version`               | yes      | [semver](https://semver.org) version, e.g. `1.0.0`                                        |
-| `owner`                 | no       | Who made the plugin                                                                       |
-| `description`           | no       |                                                                                           |
-| `repositoryUrl`         | no       | http(s) URL, linked from the plugin settings page                                         |
-| `documentationUrl`      | no       | http(s) URL, linked from the plugin settings page                                         |
-| `requiredServerVersion` | no       | semver range. The plugin is not loaded on other server versions.                          |
-| `config`                | no       | Settings form shown to admins on the plugin settings page: `description` and `formFields` |
-| `extensions`            | no       | UI extension points, see [Extensions](#extensions)                                        |
+| Key                     | Required | Description                                                                                                                    |
+| ----------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `id`                    | yes      | A UUID that identifies the plugin. Generate it once and never change it.                                                       |
+| `name`                  | yes      | Display name                                                                                                                   |
+| `version`               | yes      | [semver](https://semver.org) version, e.g. `1.0.0`                                                                             |
+| `apiVersion`            | no       | `1` for the [plugin API](#plugin-api-version-1). Without it, the plugin gets [server internals](#api-version-0) (version `0`). |
+| `owner`                 | no       | Who made the plugin                                                                                                            |
+| `description`           | no       |                                                                                                                                |
+| `repositoryUrl`         | no       | http(s) URL, linked from the plugin settings page                                                                              |
+| `documentationUrl`      | no       | http(s) URL, linked from the plugin settings page                                                                              |
+| `requiredServerVersion` | no       | semver range. The plugin does not start on other server versions.                                                              |
+| `config`                | no       | Settings form shown to admins on the plugin settings page: `description` and `formFields`                                      |
+| `extensions`            | no       | UI extension points, see [Extensions](#extensions)                                                                             |
 
 Unknown keys are ignored. A manifest that fails validation is reported on the Plugins page.
 
@@ -95,11 +237,11 @@ Used by `config.formFields` and by extension prompts (`prompt.formFields`).
 | `options`     | select   | Array of `{ "value": "...", "label": "..." }`, or strings used as value and label                |
 | `maxLength`   | no       | `text`, `textarea` and `password` only. Longest value accepted, up to 100000. Defaults to 10000. |
 
-`password` fields hide the value while it is typed. The value is stored as plain text and the API returns it to admins, as it does the SMTP password in the email settings.
+Saved `password` settings are never sent back to the browser. The settings form shows that a password is saved: leave the field empty to keep it, type a new one to replace it, or clear it. The plugin gets the value from `getConfig()`. Passwords are stored as plain text in the database.
 
 The server validates submitted values against the form fields before calling the plugin: unknown keys are dropped, numbers are converted, values longer than `maxLength` are rejected, and empty optional values become `""` (text types), `null` (number and select) or `false` (checkbox).
 
-Default config values are saved when the plugin is first loaded, and defaults for fields added in a new plugin version are filled in on the next start.
+Default settings are saved when the plugin is first enabled, and defaults for fields added in a new plugin version are filled in when it starts.
 
 ### Extensions
 
@@ -132,13 +274,16 @@ Targets:
 | --------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------ |
 | `item.detail.actions` | The "more" menu on the item details page | `context.libraryItem` is the item. Users can only run the action on items they can access. |
 
-When a user clicks an extension the client shows the prompt (if there is one), then sends the action to the server, which calls the plugin's `onAction`. The message or error the plugin returns is shown to the user.
+When a user clicks an extension, the client shows the prompt (if there is one), then sends the action to the server, which calls the plugin's `onAction`. The message or error the plugin returns is shown to the user. Extensions appear and disappear in open browser tabs as plugins start and stop.
 
-## index.js
+### index.js
 
 ```js
-// Required: called once when the server starts
+// Required: called when the plugin starts
 module.exports.init = async (context) => {}
+
+// Optional: called when the plugin stops
+module.exports.shutdown = async (context) => {}
 
 // Required if the manifest has extensions: called when a user runs an extension
 module.exports.onAction = async (context, actionName, target, data) => {
@@ -151,15 +296,71 @@ module.exports.onConfigSave = async (context, config) => {
 }
 ```
 
-| Hook           | Arguments                           | Notes                                                                                                                                                               |
-| -------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `init`         | `context`                           | Awaited during server start, so keep it short. If it throws or takes longer than 30 seconds, the plugin is marked as failed. No socket clients are connected yet.   |
-| `onAction`     | `context, actionName, target, data` | `data` holds the validated prompt values. Return `{ message }` to show a message, or `{ error }` to fail.                                                           |
-| `onConfigSave` | `context, config`                   | `config` holds the validated settings. The server stores them after the hook returns, unless it returns `{ error }`. Stored keys that are not form fields are kept. |
+| Hook           | Arguments                           | Called                                                                                                        | Time limit                                    |
+| -------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `init`         | `context`                           | When the plugin starts: at server start, and when it is enabled, reloaded or updated                          | 30 seconds, or the plugin is marked as failed |
+| `shutdown`     | `context`                           | When the plugin stops: when it is disabled, reloaded, updated or uninstalled, and when the server stops       | 10 seconds, then the plugin is stopped anyway |
+| `onAction`     | `context, actionName, target, data` | When a user runs an extension. `data` holds the validated prompt values.                                      | 30 seconds, then the user gets an error       |
+| `onConfigSave` | `context, config`                   | When an admin saves the settings while the plugin runs. `config` holds the validated settings, not yet saved. | 30 seconds, then the settings are not saved   |
 
-If a hook throws, the error is logged, the request fails with a generic message and the server keeps running. Errors from code that runs later, such as a Sequelize hook registered in `init`, are not caught for you. Catch them yourself: **an unhandled promise rejection stops the server.**
+`onAction` and `onConfigSave` return `{ message }` to show a message, or `{ error }` to fail. Saved settings keys that are not form fields are kept.
 
-### context
+When a plugin stops, its event handlers are removed for you. Stop your own timers and close connections in `shutdown`, or they keep running in the server after the plugin was disabled or updated.
+
+If a hook or an event handler throws, the error is logged and the server keeps running. Errors from code that runs outside hooks and event handlers, such as a timer or a promise you do not await, are not caught for you. Catch them yourself: **an unhandled promise rejection stops the server.**
+
+### Plugin API (version 1)
+
+Plugins with `"apiVersion": 1` in their manifest get this `context` in every hook. It only changes with a new API version, except `internals`.
+
+| Property                                     | Description                                                                                                                                                           |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apiVersion`                                 | `1`                                                                                                                                                                   |
+| `plugin`                                     | `{ id, name, version, path, isDev }`                                                                                                                                  |
+| `log.debug()`, `info()`, `warn()`, `error()` | Write to the server log, prefixed with the plugin name                                                                                                                |
+| `events.on(name, handler)`                   | Run `handler(payload)` after a [server event](#server-events). Returns a function that removes the handler. Can only be called while the plugin starts or runs.       |
+| `events.names`                               | The names of all server events                                                                                                                                        |
+| `storage.get(key)`                           | A copy of the stored value, or `undefined`                                                                                                                            |
+| `storage.set(key, value)`                    | Store a JSON value (string, number, boolean, null, array or object). Returns a promise. `undefined` deletes the key.                                                  |
+| `storage.delete(key)`, `storage.getAll()`    | Delete a key; get a copy of all stored values                                                                                                                         |
+| `getConfig()`                                | A copy of the saved settings, passwords included                                                                                                                      |
+| `libraryItems.get(id)`                       | The library item as the API returns it, or `null`                                                                                                                     |
+| `users.get(id)`                              | `{ id, username, type, isActive }`, or `null`                                                                                                                         |
+| `user`                                       | `onAction` only: `{ id, username, type }` of the user who ran the action                                                                                              |
+| `libraryItem`                                | `onAction` only, for `item.*` targets: the library item, as from `libraryItems.get`                                                                                   |
+| `internals`                                  | `{ Logger, Database, SocketAuthority, TaskManager, ShareManager, RssFeedManager, PodcastManager }`. Server internals: **not** stable, they can change in any release. |
+
+Storage is kept in the database with the plugin's settings, and survives updates and reinstalls. Keys are strings of 1 to 200 characters, and all stored values together can be at most 1,048,576 characters of JSON. Writes are saved one after another, in the order they were made.
+
+#### Server events
+
+Event handlers run after the change has been saved, never during the request that made it, so a slow handler does not slow down the server. Each plugin gets its own copy of the payload. Handlers can be async.
+
+| Event                       | When                                                                     | Payload                                                                                                                                                                                                                                                                               |
+| --------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `libraryItem.added`         | A library item was added, for example by a scan or as a new podcast      | `{ libraryItem }`, as from `libraryItems.get`                                                                                                                                                                                                                                         |
+| `libraryItem.updated`       | A library item changed: metadata edits, matches, scans, new episodes, …  | `{ libraryItem }`                                                                                                                                                                                                                                                                     |
+| `libraryItem.removed`       | A library item was deleted                                               | `{ libraryItem: { id, libraryId } }`                                                                                                                                                                                                                                                  |
+| `podcastEpisode.downloaded` | A podcast episode finished downloading                                   | `{ podcastEpisode, isAutoDownload }`. `podcastEpisode.libraryItem` is the podcast.                                                                                                                                                                                                    |
+| `library.scanFinished`      | A library scan ended                                                     | `{ libraryId, libraryName, status, results }`. `status` is `completed`, `canceled` or `failed`. `results` is `{ added, updated, missing, elapsed, text }`.                                                                                                                            |
+| `mediaProgress.updated`     | Listening or reading progress was saved. Often, during playback.         | `{ mediaProgress }`: `id, userId, libraryItemId, episodeId, mediaItemId, mediaItemType, duration, progress, currentTime, isFinished, hideFromContinueListening, ebookLocation, ebookProgress, lastUpdate, startedAt, finishedAt`                                                      |
+| `mediaProgress.finished`    | A book or episode was marked as finished                                 | `{ mediaProgress }`                                                                                                                                                                                                                                                                   |
+| `playbackSession.started`   | A user started playing                                                   | `{ playbackSession }`: `id, userId, libraryId, libraryItemId, bookId, episodeId, mediaType, displayTitle, displayAuthor, duration, playMethod, mediaPlayer, timeListening, startTime, currentTime, startedAt, updatedAt`. Device details, which include the IP address, are left out. |
+| `playbackSession.closed`    | A playback session was closed by the player, or after it stopped syncing | `{ playbackSession }`                                                                                                                                                                                                                                                                 |
+| `user.login`                | A user logged in with a password or OpenID Connect                       | `{ user: { id, username, type } }`                                                                                                                                                                                                                                                    |
+
+```js
+module.exports.init = async (context) => {
+  context.events.on('mediaProgress.finished', async ({ mediaProgress }) => {
+    const libraryItem = await context.libraryItems.get(mediaProgress.libraryItemId)
+    context.log.info(`Finished "${libraryItem?.media.metadata.title}"`)
+  })
+}
+```
+
+### API version 0
+
+Plugins without `apiVersion`, like the ones written for the first proposal in discussion #3744, get server internals instead of the plugin API. They keep working, but they use parts of the server that can change in any release, so new plugins should use version 1.
 
 | Property          | Description                                                                                                                                                                    |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -173,29 +374,41 @@ If a hook throws, the error is logged, the request fails with a generic message 
 | `pluginInstance`  | The plugin's Sequelize record. `pluginInstance.config` holds the settings. `pluginInstance.extraData` is free storage for the plugin; set it and call `pluginInstance.save()`. |
 | `manifest`        | The validated manifest                                                                                                                                                         |
 | `pluginPath`      | Absolute path of the plugin folder                                                                                                                                             |
-| `user`            | `onAction` only: the user who ran the action                                                                                                                                   |
-| `libraryItem`     | `onAction` only, for `item.*` targets: the library item                                                                                                                        |
+| `user`            | `onAction` only: the user who ran the action (Sequelize record)                                                                                                                |
+| `libraryItem`     | `onAction` only, for `item.*` targets: the library item (Sequelize record)                                                                                                     |
 
-`Database` and the managers are server internals, not a stable API. They can change in any release.
+Sequelize hooks that a version 0 plugin adds in `init`, for example on `Database.mediaProgressModel`, are not removed when the plugin stops. Remove them in `shutdown`, or use version 1 and server events.
 
-## API
+## HTTP API
 
-All routes return `404` when plugins are not enabled.
+All routes return `404` when plugins are off.
 
-| Route                          | Access | Description                                                                                                  |
-| ------------------------------ | ------ | ------------------------------------------------------------------------------------------------------------ |
-| `GET /api/plugins`             | admin  | Every plugin folder found, with load errors, manifests and config, and `loadError` if no plugins were loaded |
-| `GET /api/plugins/:id`         | admin  | One loaded plugin                                                                                            |
-| `POST /api/plugins/:id/config` | admin  | Body `{ "config": { ... } }`. Validates, calls `onConfigSave`, stores the config.                            |
-| `POST /api/plugins/:id/action` | users  | Body `{ "extension": "name", "entityId": "<library item id>", "data": { ... } }`. Runs `onAction`.           |
+| Route                                  | Access | Description                                                                                                                                                                                                                         |
+| -------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/plugins`                     | admin  | Every plugin folder found, with status, errors, manifest and settings. Passwords are left out: `secretsSet` lists the password fields that have a value. Also `pluginsPath`, `devPluginsPath`, `loadError` and the server `events`. |
+| `GET /api/plugins/:id`                 | admin  | One plugin                                                                                                                                                                                                                          |
+| `POST /api/plugins/:id/config`         | admin  | Body `{ "config": { ... } }`. Validates the settings, calls `onConfigSave` if the plugin runs, and saves them. An empty password keeps the saved one, `null` removes it.                                                            |
+| `POST /api/plugins/:id/enable`         | root   | Body `{ "hash": "..." }`, the `hash` from `GET /api/plugins`, needed when the plugin needs approval. Approves and starts the plugin. `409` if the files changed.                                                                    |
+| `POST /api/plugins/:id/disable`        | root   | Stops the plugin until it is enabled again                                                                                                                                                                                          |
+| `POST /api/plugins/:id/reload`         | root   | Stops the plugin, reads its files again, and starts it if it is enabled and approved                                                                                                                                                |
+| `DELETE /api/plugins/:id?deleteData=1` | root   | Stops the plugin and deletes its folder. With `deleteData=1`, also its settings and storage.                                                                                                                                        |
+| `POST /api/plugins/reload`             | root   | Stops all plugins, reads the plugins folders again and starts the enabled ones                                                                                                                                                      |
+| `POST /api/plugins/:id/action`         | users  | Body `{ "extension": "name", "entityId": "<library item id>", "data": { ... } }`. Runs `onAction`.                                                                                                                                  |
+| `GET /api/plugins/extensions`          | users  | The extensions the user can use, grouped by plugin                                                                                                                                                                                  |
+| `GET /api/plugins/repositories`        | admin  | The plugin repositories                                                                                                                                                                                                             |
+| `POST /api/plugins/repositories`       | root   | Body `{ "url": "..." }`. Downloads the index and adds the repository if the index is valid.                                                                                                                                         |
+| `DELETE /api/plugins/repositories/:id` | root   | Removes a repository. Its plugins stay installed.                                                                                                                                                                                   |
+| `GET /api/plugins/catalog?refresh=1`   | admin  | The plugins in all repositories, with what can be installed. `refresh=1` downloads the indexes again.                                                                                                                               |
+| `POST /api/plugins/install`            | root   | Body `{ "repositoryId": "...", "pluginId": "...", "version": "1.0.0" }`. Installs or updates a plugin. Without `version`, installs the newest version that works with this server.                                                  |
 
-When plugins are enabled, the login and `POST /api/authorize` responses include `plugins`: each loaded plugin's `id`, `name`, `version` and the `extensions` the user can use. Plugin config is never sent to non-admin users.
+When plugins are enabled, the login and `POST /api/authorize` responses include `plugins`: each running plugin's `id`, `name`, `version` and the `extensions` the user can use. Plugin settings are never sent to non-admin users.
+
+When plugins start, stop or change, the server sends the socket event `plugins_updated`, without data, to all clients. Clients then load `GET /api/plugins/extensions` again.
 
 ## Not done yet
 
-- Installing, updating, enabling and disabling plugins from the web client. Plugins are loaded only at server start.
+- Running plugins outside the server process, and permissions declared in the manifest. Plugins can still do anything the server can, and an unhandled promise rejection in a plugin stops the server.
 - More extension targets (other pages and entities), and extensions in the mobile apps.
 - Translations for plugin text (`localization` in the manifest).
 - Per-user plugin settings.
-- Running plugins outside the server process, and permissions declared in the manifest.
-- Restoring a backup replaces the database connection without re-running plugin `init`; restart the server after a restore.
+- Signed plugins. A repository's index and its zips usually come from the same place, so whoever controls a repository can serve any code.

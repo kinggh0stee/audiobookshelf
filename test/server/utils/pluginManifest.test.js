@@ -1,5 +1,5 @@
 const { expect } = require('chai')
-const { validatePluginManifest, validateFormValues, getDefaultFormValues, DEFAULT_TEXT_MAX_LENGTH, TEXT_MAX_LENGTH_LIMIT } = require('../../../server/utils/pluginManifest')
+const { validatePluginManifest, validateFormValues, getDefaultFormValues, redactSecrets, DEFAULT_TEXT_MAX_LENGTH, TEXT_MAX_LENGTH_LIMIT } = require('../../../server/utils/pluginManifest')
 
 const PLUGIN_ID = 'e6205690-916c-4add-9a2b-2548266996ef'
 
@@ -26,9 +26,20 @@ describe('pluginManifest', () => {
         repositoryUrl: null,
         documentationUrl: null,
         requiredServerVersion: null,
+        apiVersion: 0,
         config: null,
         extensions: []
       })
+    })
+
+    it('should accept supported plugin API versions only', () => {
+      expect(validatePluginManifest(baseManifest({ apiVersion: 1 })).manifest.apiVersion).to.equal(1)
+      expect(validatePluginManifest(baseManifest({ apiVersion: 0 })).manifest.apiVersion).to.equal(0)
+      for (const apiVersion of [2, '1', 1.5, -1]) {
+        const { manifest, errors } = validatePluginManifest(baseManifest({ apiVersion }))
+        expect(manifest).to.be.null
+        expect(errors[0]).to.match(/"apiVersion" .* is not supported by this server, which supports 0, 1/)
+      }
     })
 
     it('should reject non-object manifests', () => {
@@ -231,6 +242,38 @@ describe('pluginManifest', () => {
       const shortFields = shortManifest.config.formFields
       expect(validateFormValues(shortFields, { code: 'abcd' }).values).to.deep.equal({ code: 'abcd' })
       expect(validateFormValues(shortFields, { code: 'abcde' }).errors).to.deep.equal(['"Code" must be at most 4 characters'])
+    })
+  })
+
+  describe('password fields', () => {
+    const { manifest } = validatePluginManifest(
+      baseManifest({
+        config: {
+          formFields: [
+            { name: 'user', type: 'text', label: 'User' },
+            { name: 'apiKey', type: 'password', label: 'API key', required: true },
+            { name: 'token', type: 'password', label: 'Token' }
+          ]
+        }
+      })
+    )
+    const formFields = manifest.config.formFields
+
+    it('should keep stored passwords when the value is missing or empty and clear them with null', () => {
+      const storedValues = { user: 'old', apiKey: 'secret', token: 'tok' }
+      expect(validateFormValues(formFields, { user: 'new' }, { storedValues }).values).to.deep.equal({ user: 'new', apiKey: 'secret', token: 'tok' })
+      expect(validateFormValues(formFields, { user: 'new', apiKey: '', token: null }, { storedValues }).values).to.deep.equal({ user: 'new', apiKey: 'secret', token: '' })
+      expect(validateFormValues(formFields, { apiKey: 'changed' }, { storedValues }).values.apiKey).to.equal('changed')
+      expect(validateFormValues(formFields, { apiKey: null }, { storedValues }).errors).to.deep.equal(['"API key" is required'])
+    })
+
+    it('should not use stored values without storedValues', () => {
+      expect(validateFormValues(formFields, { user: 'a' }).errors).to.deep.equal(['"API key" is required'])
+    })
+
+    it('redactSecrets should leave out password values and list the ones that are set', () => {
+      expect(redactSecrets(formFields, { user: 'a', apiKey: 'secret', token: '', extra: 1 })).to.deep.equal({ config: { user: 'a', extra: 1 }, secretsSet: ['apiKey'] })
+      expect(redactSecrets(formFields, null)).to.deep.equal({ config: null, secretsSet: [] })
     })
   })
 

@@ -1,9 +1,22 @@
 const { DataTypes, Model } = require('sequelize')
 
 /**
- * One record per installed plugin, keyed by the `id` in its manifest.json.
- * Stores the plugin's config (edited by admins on the plugin config page)
- * and `extraData`, free storage the plugin itself can use.
+ * @typedef PluginSource Where an installed plugin came from, null when it was copied into the plugins folder by hand
+ * @property {'repository'} type
+ * @property {string} repositoryId
+ * @property {string} repositoryUrl
+ * @property {string} repositoryName
+ * @property {string} version
+ * @property {string} downloadUrl
+ * @property {string} sha256
+ * @property {number} installedAt
+ */
+
+/**
+ * One record per plugin, keyed by the `id` in its manifest.json.
+ * Stores the plugin's config (edited by admins on the plugin config page),
+ * `extraData` (the plugin's own storage), whether it is enabled, and the hash
+ * of the plugin files the root user approved.
  *
  * The record is kept when the plugin folder is removed so that re-installing
  * the plugin keeps its config.
@@ -22,10 +35,38 @@ class Plugin extends Model {
     this.config
     /** @type {Object<string, *>|null} */
     this.extraData
+    /** @type {boolean} */
+    this.isEnabled
+    /** @type {string|null} hash of the plugin files that were approved, see utils/pluginFiles.hashPluginFolder */
+    this.approvedHash
+    /** @type {PluginSource|null} */
+    this.source
     /** @type {Date} */
     this.createdAt
     /** @type {Date} */
     this.updatedAt
+  }
+
+  /**
+   * Add columns this model has that the plugins table is missing.
+   * Databases created by a development version of the plugin system have a plugins table without them.
+   *
+   * @returns {Promise<string[]>} names of the columns added
+   */
+  static async addMissingColumns() {
+    const queryInterface = this.sequelize.getQueryInterface()
+    const tableColumns = await queryInterface.describeTable(this.getTableName())
+    const added = []
+    for (const [name, attribute] of Object.entries(this.getAttributes())) {
+      if (tableColumns[name]) continue
+      await queryInterface.addColumn(this.getTableName(), name, {
+        type: attribute.type,
+        allowNull: attribute.allowNull !== false,
+        defaultValue: attribute.defaultValue
+      })
+      added.push(name)
+    }
+    return added
   }
 
   /**
@@ -42,7 +83,14 @@ class Plugin extends Model {
         name: DataTypes.STRING,
         version: DataTypes.STRING,
         config: DataTypes.JSON,
-        extraData: DataTypes.JSON
+        extraData: DataTypes.JSON,
+        isEnabled: {
+          type: DataTypes.BOOLEAN,
+          allowNull: false,
+          defaultValue: false
+        },
+        approvedHash: DataTypes.STRING,
+        source: DataTypes.JSON
       },
       {
         sequelize,
