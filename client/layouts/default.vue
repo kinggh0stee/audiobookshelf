@@ -369,6 +369,16 @@ export default {
 
       this.$store.commit('libraries/setEReaderDevices', data.ereaderDevices)
     },
+    async pluginsUpdated() {
+      // Plugins were enabled, disabled, installed or removed: load the extensions this user can use again
+      if (!this.$store.getters['getPluginsEnabled']) return
+      const data = await this.$axios.$get('/api/plugins/extensions').catch((error) => {
+        console.error('Failed to load plugin extensions', error)
+        return null
+      })
+      if (data) this.$store.commit('setPlugins', data.plugins)
+      this.$eventBus.$emit('plugins-updated')
+    },
     customMetadataProviderAdded(provider) {
       if (!provider?.id) return
       // Refresh providers cache
@@ -477,6 +487,9 @@ export default {
       // Custom metadata provider Listeners
       this.socket.on('custom_metadata_provider_added', this.customMetadataProviderAdded)
       this.socket.on('custom_metadata_provider_removed', this.customMetadataProviderRemoved)
+
+      // Plugin Listeners
+      this.socket.on('plugins_updated', this.pluginsUpdated)
     },
     showUpdateToast(versionData) {
       var ignoreVersion = localStorage.getItem('ignoreVersion')

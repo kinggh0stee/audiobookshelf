@@ -3,6 +3,7 @@ const Path = require('path')
 const serverVersion = require('../../package.json').version
 const Logger = require('../Logger')
 const SocketAuthority = require('../SocketAuthority')
+const ServerEvents = require('../ServerEvents')
 const Database = require('../Database')
 
 const date = require('../libs/dateAndTime')
@@ -359,6 +360,7 @@ class PlaybackSessionManager {
 
     this.sessions.push(newPlaybackSession)
     SocketAuthority.adminEmitter('user_stream_update', user.toJSONForPublic(this.sessions))
+    ServerEvents.emit('playbackSession.started', () => ({ playbackSession: newPlaybackSession.toJSONForServerEvent() }))
 
     return newPlaybackSession
   }
@@ -453,6 +455,7 @@ class PlaybackSessionManager {
     }
     this.sessions = this.sessions.filter((s) => s.id !== sessionId)
     Logger.debug(`[PlaybackSessionManager] Removed session "${sessionId}"`)
+    ServerEvents.emit('playbackSession.closed', () => ({ playbackSession: session.toJSONForServerEvent() }))
   }
 
   /**

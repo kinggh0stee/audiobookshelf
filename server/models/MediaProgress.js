@@ -1,5 +1,6 @@
 const { DataTypes, Model } = require('sequelize')
 const Logger = require('../Logger')
+const ServerEvents = require('../ServerEvents')
 const { isNullOrNaN } = require('../utils')
 
 class MediaProgress extends Model {
@@ -138,6 +139,14 @@ class MediaProgress extends Model {
     // update the potentially cached user after destroying the media progress
     MediaProgress.addHook('afterDestroy', (instance) => {
       user.mediaProgressRemoved(instance)
+    })
+
+    // server events for plugins. isNewRecord is still true in afterSave of a create
+    MediaProgress.addHook('afterSave', (instance) => {
+      ServerEvents.emit('mediaProgress.updated', () => ({ mediaProgress: instance.getOldMediaProgress() }))
+      if (instance.isFinished && (instance.isNewRecord || instance.changed('isFinished'))) {
+        ServerEvents.emit('mediaProgress.finished', () => ({ mediaProgress: instance.getOldMediaProgress() }))
+      }
     })
 
     user.hasMany(MediaProgress, {
