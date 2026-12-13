@@ -36,6 +36,7 @@ const MiscController = require('../controllers/MiscController')
 const ShareController = require('../controllers/ShareController')
 const StatsController = require('../controllers/StatsController')
 const ApiKeyController = require('../controllers/ApiKeyController')
+const PluginController = require('../controllers/PluginController')
 
 class ApiRouter {
   constructor(Server) {
@@ -324,6 +325,14 @@ class ApiRouter {
     this.router.get('/custom-metadata-providers', CustomMetadataProviderController.middleware.bind(this), CustomMetadataProviderController.getAll.bind(this))
     this.router.post('/custom-metadata-providers', CustomMetadataProviderController.middleware.bind(this), CustomMetadataProviderController.create.bind(this))
     this.router.delete('/custom-metadata-providers/:id', CustomMetadataProviderController.middleware.bind(this), CustomMetadataProviderController.delete.bind(this))
+
+    //
+    // Plugin routes (require env ALLOW_PLUGINS=1)
+    //
+    this.router.get('/plugins', PluginController.checkEnabled.bind(this), PluginController.adminMiddleware.bind(this), PluginController.getAll.bind(this))
+    this.router.get('/plugins/:id', PluginController.checkEnabled.bind(this), PluginController.adminMiddleware.bind(this), PluginController.getOne.bind(this))
+    this.router.post('/plugins/:id/config', PluginController.checkEnabled.bind(this), PluginController.adminMiddleware.bind(this), PluginController.updateConfig.bind(this))
+    this.router.post('/plugins/:id/action', PluginController.checkEnabled.bind(this), PluginController.runAction.bind(this))
 
     //
     // Share routes

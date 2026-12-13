@@ -1258,4 +1258,74 @@ describe('upload path collisions', () => {
 
     expect(res.statusCode).to.equal(500)
   })
+
+  describe('plugins folder', () => {
+    let originalMetadataPath
+
+    beforeEach(() => {
+      originalMetadataPath = global.MetadataPath
+    })
+
+    afterEach(() => {
+      global.MetadataPath = originalMetadataPath
+    })
+
+    function pluginUploadRequest(body) {
+      return uploadRequest({
+        files: { 0: fakeUploadFile('manifest.json', '{}'), 1: fakeUploadFile('index.js', 'module.exports.init = () => {}') },
+        body: { series: '', library: library.id, folder: folder.id, ...body }
+      })
+    }
+
+    it('refuses an upload into the plugins folder when the library folder contains the metadata folder', async () => {
+      global.MetadataPath = Path.join(folder.path, 'metadata')
+      await fs.mkdir(Path.join(global.MetadataPath, 'plugins'), { recursive: true })
+
+      const res = mockRes()
+      await MiscController.handleUpload(pluginUploadRequest({ author: 'metadata', series: 'plugins', title: 'uploaded' }), res)
+
+      expect(res.statusCode).to.equal(400)
+      expect(res.body).to.equal('Invalid upload path')
+      expect(await fs.readdir(Path.join(global.MetadataPath, 'plugins'))).to.deep.equal([])
+    })
+
+    it('refuses an upload that reaches the plugins folder through a symlink, even before the plugins folder exists', async () => {
+      global.MetadataPath = Path.join(root, 'metadata')
+      await fs.mkdir(global.MetadataPath)
+      await fs.symlink(global.MetadataPath, Path.join(folder.path, 'link'), 'dir')
+
+      const res = mockRes()
+      await MiscController.handleUpload(pluginUploadRequest({ author: 'link', series: 'plugins', title: 'uploaded' }), res)
+
+      expect(res.statusCode).to.equal(400)
+      expect(res.body).to.equal('Invalid upload path')
+      expect(await pathExists(Path.join(global.MetadataPath, 'plugins'))).to.equal(false)
+    })
+
+    it('refuses the plugins folder in any letter case', async () => {
+      global.MetadataPath = Path.join(root, 'metadata')
+      await fs.mkdir(global.MetadataPath)
+      await fs.symlink(global.MetadataPath, Path.join(folder.path, 'link'), 'dir')
+
+      for (const series of ['PLUGINS', 'Plugins', 'pluginſ']) {
+        const res = mockRes()
+        await MiscController.handleUpload(pluginUploadRequest({ author: 'link', series, title: 'uploaded' }), res)
+
+        expect(res.statusCode, series).to.equal(400)
+        expect(res.body, series).to.equal('Invalid upload path')
+      }
+      expect(await fs.readdir(global.MetadataPath)).to.deep.equal([])
+    })
+
+    it('accepts uploads beside the plugins folder', async () => {
+      global.MetadataPath = Path.join(folder.path, 'metadata')
+      await fs.mkdir(Path.join(global.MetadataPath, 'plugins'), { recursive: true })
+
+      const res = mockRes()
+      await MiscController.handleUpload(pluginUploadRequest({ author: 'metadata', series: 'plugins-old', title: 'uploaded' }), res)
+
+      expect(res.statusCode).to.equal(200)
+      expect(await pathExists(Path.join(global.MetadataPath, 'plugins-old', 'uploaded', 'index.js'))).to.equal(true)
+    })
+  })
 })
