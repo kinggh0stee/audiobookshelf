@@ -5,20 +5,6 @@
 export default {
   methods: {
     /**
-     * Default values for plugin form fields
-     *
-     * @param {Object[]} formFields
-     * @returns {Object}
-     */
-    getPluginFormDefaults(formFields) {
-      const values = {}
-      ;(formFields || []).forEach((field) => {
-        if (field.default !== undefined && field.default !== null) values[field.name] = field.default
-        else values[field.name] = field.type === 'checkbox' ? false : field.type === 'number' || field.type === 'select' ? null : ''
-      })
-      return values
-    },
-    /**
      * Send a plugin extension action to the server and toast the result
      *
      * @param {{ pluginId: string, extension: { name: string } }} pluginExtension

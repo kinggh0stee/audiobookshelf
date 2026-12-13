@@ -151,7 +151,20 @@ export default {
       this.addSubtitlesMenuItem(items)
       this.addCollapseSubSeriesMenuItem(items)
 
+      // Actions added by plugins
+      this.seriesPluginExtensions.forEach((pluginExtension, index) => {
+        items.push({ text: pluginExtension.extension.label, action: 'plugin', data: index })
+      })
+
       return items
+    },
+    seriesPluginExtensions() {
+      if (!this.$store.getters['getPluginsEnabled']) return []
+      return this.$store.getters['getPluginExtensions']('series.actions')
+    },
+    libraryPluginExtensions() {
+      if ((!this.isLibraryPage && !this.isHome) || !this.$store.getters['getPluginsEnabled']) return []
+      return this.$store.getters['getPluginExtensions']('library.toolbar.actions')
     },
     seriesSortItems() {
       return [
@@ -320,6 +333,11 @@ export default {
       this.addSubtitlesMenuItem(items)
       this.addCollapseSeriesMenuItem(items)
 
+      // Actions added by plugins
+      this.libraryPluginExtensions.forEach((pluginExtension, index) => {
+        items.push({ text: pluginExtension.extension.label, action: 'plugin', data: index })
+      })
+
       return items
     },
     showPlaylists() {
@@ -411,9 +429,17 @@ export default {
       }
       return false
     },
-    contextMenuAction({ action }) {
+    runPluginExtension(pluginExtension, entityId) {
+      if (!pluginExtension || !entityId) return
+      // The layout runs the action, or shows its prompt first
+      this.$eventBus.$emit('plugin-extension-click', { pluginExtension, entityId })
+    },
+    contextMenuAction({ action, data }) {
       if (action === 'export-opml') {
         this.exportOPML()
+        return
+      } else if (action === 'plugin') {
+        this.runPluginExtension(this.libraryPluginExtensions[data], this.currentLibraryId)
         return
       } else if (this.handleSubtitlesAction(action)) {
         return
@@ -424,9 +450,11 @@ export default {
     exportOPML() {
       this.$downloadFile(`/api/libraries/${this.currentLibraryId}/opml?token=${this.$store.getters['user/getToken']}`, null, true)
     },
-    seriesContextMenuAction({ action }) {
+    seriesContextMenuAction({ action, data }) {
       if (action === 'open-rss-feed') {
         this.showOpenSeriesRSSFeed()
+      } else if (action === 'plugin') {
+        this.runPluginExtension(this.seriesPluginExtensions[data], this.selectedSeries?.id)
       } else if (action === 're-add-to-continue-listening') {
         if (this.processingSeries) {
           console.warn('Already processing series')

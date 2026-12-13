@@ -14,6 +14,8 @@
             <button v-if="userCanUpdate" class="w-8 h-8 rounded-full flex items-center justify-center mx-4 cursor-pointer text-gray-300 hover:text-warning transform hover:scale-125 duration-100" @click="editAuthor">
               <span class="material-symbols text-base">edit</span>
             </button>
+
+            <ui-context-menu-dropdown v-if="pluginExtensionMenuItems.length" :items="pluginExtensionMenuItems" class="mx-1" @action="pluginExtensionAction" />
           </div>
 
           <p v-if="author.description" class="text-white/60 uppercase text-xs mb-2">{{ $strings.LabelDescription }}</p>
@@ -85,6 +87,13 @@ export default {
     },
     userCanUpdate() {
       return this.$store.getters['user/getUserCanUpdate']
+    },
+    pluginExtensions() {
+      if (!this.$store.getters['getPluginsEnabled']) return []
+      return this.$store.getters['getPluginExtensions']('author.actions')
+    },
+    pluginExtensionMenuItems() {
+      return this.pluginExtensions.map((pluginExtension, index) => ({ text: pluginExtension.extension.label, action: 'plugin', data: index }))
     }
   },
   methods: {
@@ -94,6 +103,12 @@ export default {
     },
     editAuthor() {
       this.$store.commit('globals/showEditAuthorModal', this.author)
+    },
+    pluginExtensionAction({ action, data }) {
+      const pluginExtension = action === 'plugin' ? this.pluginExtensions[data] : null
+      if (!pluginExtension) return
+      // The layout runs the action, or shows its prompt first
+      this.$eventBus.$emit('plugin-extension-click', { pluginExtension, entityId: this.author.id })
     },
     authorUpdated(author) {
       if (author.id === this.author.id) {

@@ -1443,6 +1443,8 @@ for (const hook of ['onAction', 'onPanel', 'onJob', 'onRequest', 'onMetadataSear
         expect(PluginManager.getPluginsForUser(reader, { language: 'de' })[0].strings).to.deep.equal({ LabelInfo: 'Info (de)', LabelOther: 'Andere' })
         expect(PluginManager.getPluginsForUser(reader, { language: 'fr' })[0].strings).to.deep.equal({})
         expect(PluginManager.getPluginsForUser(reader)[0].strings).to.deep.equal({})
+        expect(PluginManager.getStrings({ de: { A: 'a' } }, 'constructor')).to.deep.equal({})
+        expect(PluginManager.getStrings({ de: { A: 'a' } }, 'de-toString')).to.deep.equal({ A: 'a' })
       })
 
       it('should include plugins that only have settings for users', async () => {
@@ -1519,9 +1521,14 @@ for (const hook of ['onAction', 'onPanel', 'onJob', 'onRequest', 'onMetadataSear
 
     it('should reject a webhook URL that is not http(s)', async () => {
       const plugin = PluginManager.getLoadedPlugin(exampleId)
-      const result = await PluginManager.saveConfig(plugin, { webhookUrl: 'ftp://example.com', notifyOnFinished: false })
-      expect(result.success).to.be.false
-      expect(result.message).to.equal('Webhook URL must be an http(s) URL')
+      // The pattern of the form field catches other protocols before the plugin is called
+      const notHttp = await PluginManager.saveConfig(plugin, { webhookUrl: 'ftp://example.com', notifyOnFinished: false })
+      expect(notHttp.success).to.be.false
+      expect(notHttp.errors).to.deep.equal(['"Webhook URL" is not in the expected format'])
+      // onConfigSave catches what matches the pattern but is not a URL
+      const notUrl = await PluginManager.saveConfig(plugin, { webhookUrl: 'http://exa mple.com', notifyOnFinished: false })
+      expect(notUrl.success).to.be.false
+      expect(notUrl.message).to.equal('Webhook URL must be a valid http(s) URL')
     })
 
     it('should send finished items to the webhook from the mediaProgress.finished event', async () => {

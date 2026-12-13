@@ -600,6 +600,17 @@ export default {
         }
       }
 
+      // Actions added by plugins
+      if (!this.collapsedSeries) {
+        this.pluginExtensions.forEach((pluginExtension, index) => {
+          items.push({
+            func: 'runPluginExtension',
+            text: pluginExtension.extension.label,
+            data: index
+          })
+        })
+      }
+
       if (this.userCanDelete) {
         items.push({
           func: 'deleteLibraryItem',
@@ -608,6 +619,10 @@ export default {
       }
 
       return items
+    },
+    pluginExtensions() {
+      if (!this.store.getters['getPluginsEnabled']) return []
+      return this.store.getters['getPluginExtensions']('item.card.actions')
     },
     _socket() {
       return this.$root.socket || this.$nuxt.$root.socket
@@ -984,6 +999,13 @@ export default {
     },
     clickShowMore() {
       this.createMoreMenu()
+    },
+    runPluginExtension(index) {
+      const pluginExtension = this.pluginExtensions[index]
+      if (!pluginExtension) return
+      // The layout runs the action, or shows its prompt first
+      const eventBus = this.$eventBus || this.$nuxt.$eventBus
+      eventBus.$emit('plugin-extension-click', { pluginExtension, entityId: this.libraryItemId })
     },
     async clickReadEBook() {
       const axios = this.$axios || this.$nuxt.$axios

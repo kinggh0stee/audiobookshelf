@@ -34,13 +34,13 @@ The Plugins page has three tabs:
 
 Admins can see all of it and change plugin settings. Only the root user can install, update, enable, disable, reload and uninstall plugins, and add or remove repositories. None of it needs a server restart.
 
-| Status         | Meaning                                                                                                         |
-| -------------- | --------------------------------------------------------------------------------------------------------------- |
-| Running        | The plugin's `init` finished, and its extensions and event handlers are active                                  |
-| Starting       | `init` is running                                                                                               |
-| Disabled       | Stopped by the root user. It stays stopped after a restart.                                                     |
-| Needs approval | Plugin files the root user has not approved yet. The plugin's code has not run.                                 |
-| Failed         | The plugin could not be read or started: invalid manifest, missing `index.js`, `init` threw or took too long, … |
+| Status         | Meaning                                                                                                          |
+| -------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Running        | The plugin's `init` finished, and its extensions, event handlers, jobs, routes and metadata providers are active |
+| Starting       | `init` is running                                                                                                |
+| Disabled       | Stopped by the root user. It stays stopped after a restart.                                                      |
+| Needs approval | Plugin files the root user has not approved yet. The plugin's code has not run.                                  |
+| Failed         | The plugin could not be read or started: invalid manifest, missing `index.js`, `init` threw or took too long, …  |
 
 ### Approval
 
@@ -153,7 +153,7 @@ Downloads follow up to 5 redirects. An https index that redirects to http is ref
 
 ## Writing a plugin
 
-See [`example-plugin`](example-plugin) for a working plugin that uses most of the plugin API.
+See [`example-plugin`](example-plugin) for a working plugin that uses most of the plugin API, and [`example-metadata-provider`](example-metadata-provider) for a metadata provider.
 
 ```
 example-plugin/
@@ -195,13 +195,18 @@ example-plugin/
 | `documentationUrl`      | no       | http(s) URL, linked from the plugin settings page                                                                              |
 | `requiredServerVersion` | no       | semver range. The plugin does not start on other server versions.                                                              |
 | `config`                | no       | Settings form shown to admins on the plugin settings page: `description` and `formFields`                                      |
+| `userConfig`            | no       | Settings form each user fills in for themselves, see [Settings for each user](#settings-for-each-user)                         |
 | `extensions`            | no       | UI extension points, see [Extensions](#extensions)                                                                             |
+| `jobs`                  | no       | Scheduled jobs, see [Scheduled jobs](#scheduled-jobs)                                                                          |
+| `routes`                | no       | API routes, see [API routes](#api-routes)                                                                                      |
+| `metadataProviders`     | no       | Metadata providers for Match and cover search, see [Metadata providers](#metadata-providers)                                   |
+| `localization`          | no       | Translations, see [Translations](#translations)                                                                                |
 
-Unknown keys are ignored. A manifest that fails validation is reported on the Plugins page.
+`userConfig`, `jobs`, `routes`, `metadataProviders`, and the extension targets other than `item.detail.actions`, need `"apiVersion": 1`. Unknown keys are ignored. A manifest that fails validation is reported on the Plugins page.
 
 ### Form fields
 
-Used by `config.formFields` and by extension prompts (`prompt.formFields`).
+Used by `config.formFields`, `userConfig.formFields` and extension prompts (`prompt.formFields`).
 
 ```json
 {
@@ -215,27 +220,59 @@ Used by `config.formFields` and by extension prompts (`prompt.formFields`).
 }
 ```
 
-| Key           | Required | Description                                                                                      |
-| ------------- | -------- | ------------------------------------------------------------------------------------------------ |
-| `name`        | yes      | Key of the value. Starts with a letter; letters, numbers, `_` and `-`.                           |
-| `type`        | yes      | `text`, `textarea`, `password`, `number`, `checkbox` or `select`                                 |
-| `label`       | yes      |                                                                                                  |
-| `description` | no       |                                                                                                  |
-| `placeholder` | no       |                                                                                                  |
-| `required`    | no       | Defaults to `false`. A required checkbox must be checked.                                        |
-| `default`     | no       | Must match the type (string, number, boolean, or a select option value)                          |
-| `options`     | select   | Array of `{ "value": "...", "label": "..." }`, or strings used as value and label                |
-| `maxLength`   | no       | `text`, `textarea` and `password` only. Longest value accepted, up to 100000. Defaults to 10000. |
+| Key           | Required | Description                                                                                                                                         |
+| ------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`        | yes      | Key of the value: a letter, then up to 63 letters, numbers, `_` and `-`. Not for sections.                                                          |
+| `type`        | yes      | See the types below                                                                                                                                 |
+| `label`       | yes      |                                                                                                                                                     |
+| `description` | no       |                                                                                                                                                     |
+| `placeholder` | no       |                                                                                                                                                     |
+| `required`    | no       | Defaults to `false`. A required checkbox must be checked, and a required list must have a value.                                                    |
+| `default`     | no       | Must be a valid value for the field. A list for fields with `multiple` and for `tags`. Not allowed for `library` and `user` fields.                 |
+| `options`     | select   | Array of `{ "value": "...", "label": "..." }`, or strings used as value and label                                                                   |
+| `multiple`    | no       | `select`, `library` and `user` only. `true` to pick several values: the value is a list.                                                            |
+| `maxItems`    | no       | Lists only. Most values in the list, up to 1000. Defaults to 100.                                                                                   |
+| `maxLength`   | no       | `text`, `textarea` and `password` only. Longest value accepted, up to 100000. Defaults to 10000.                                                    |
+| `minLength`   | no       | `text`, `textarea` and `password` only. Shortest value accepted. An empty optional field is still accepted.                                         |
+| `pattern`     | no       | `text`, `textarea` and `password` only. A JavaScript regular expression (with the `u` flag) that the whole value must match, e.g. `"https?://.+"`.  |
+| `min`, `max`  | no       | `number` only                                                                                                                                       |
+| `showIf`      | no       | `{ "field": "name", "equals": value or [values] }`: show the field only when an earlier field has one of the values. See [Conditions](#conditions). |
+
+| Type       | Value                                                                                                                       |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `text`     | string                                                                                                                      |
+| `textarea` | string                                                                                                                      |
+| `password` | string, see below                                                                                                           |
+| `number`   | number or `null`                                                                                                            |
+| `checkbox` | boolean                                                                                                                     |
+| `select`   | one of the option values or `null`, or a list of them with `multiple`                                                       |
+| `library`  | a library id or `null`, or a list with `multiple`. Users can only pick libraries they can access.                           |
+| `user`     | a user id or `null`, or a list with `multiple`. Only in `config`, the settings for admins.                                  |
+| `tags`     | a list of strings, at most 200 characters each. Users type them in.                                                         |
+| `section`  | no value: a heading with `label` and `description` that groups the fields after it. A section can have `showIf`. No `name`. |
 
 Saved `password` settings are never sent back to the browser. The settings form shows that a password is saved: leave the field empty to keep it, type a new one to replace it, or clear it. The plugin gets the value from `getConfig()`. Passwords are stored as plain text in the database.
 
-The server validates submitted values against the form fields before calling the plugin: unknown keys are dropped, numbers are converted, values longer than `maxLength` are rejected, and empty optional values become `""` (text types), `null` (number and select) or `false` (checkbox).
+The server validates submitted values against the form fields before calling the plugin: unknown keys are dropped, numbers are converted, values that break a rule are rejected, and empty optional values become `""` (text types), `null` (number, select, library and user), `[]` (lists) or `false` (checkbox). Ids of libraries and users that do not exist are dropped, and so are libraries the user cannot access. The web client checks the same rules before it sends the form.
 
-Default settings are saved when the plugin is first enabled, and defaults for fields added in a new plugin version are filled in when it starts.
+Default settings are saved when the plugin is first installed or enabled, and defaults for fields added in a new plugin version are filled in when it starts.
+
+#### Conditions
+
+`showIf` shows a field only when an earlier field in the same form has one of the values in `equals`. For a list field, one of the values must be in the list. Password fields cannot be used in conditions. A field that depends on a hidden field is hidden too, and a section with `showIf` hides all fields up to the next section.
+
+```json
+[
+  { "name": "notifyOnFinished", "type": "checkbox", "label": "Notify when a user finishes an item" },
+  { "name": "libraries", "type": "library", "multiple": true, "label": "Only in these libraries", "showIf": { "field": "notifyOnFinished", "equals": true } }
+]
+```
+
+Hidden fields are not required. Their saved values are kept if they are valid, so they come back when the field is shown again, and cleared otherwise. Check the condition yourself before you use the value of a field that can be hidden.
 
 ### Extensions
 
-Extensions add actions to the web client.
+Extensions add actions and panels to the web client.
 
 ```json
 {
@@ -255,16 +292,122 @@ Extensions add actions to the web client.
 | `name`                   | yes      | Passed to `onAction` as `actionName`. Unique within the plugin.                                                                                       |
 | `target`                 | yes      | Where the extension is shown, see below                                                                                                               |
 | `label`                  | yes      | Text in the UI                                                                                                                                        |
-| `prompt`                 | no       | Show a modal before running the action, with a `message` to confirm and/or `formFields` to fill in                                                    |
+| `prompt`                 | no       | Show a modal before running the action, with a `message` to confirm and/or `formFields` to fill in. Not for panels.                                   |
 | `restrictToAccountTypes` | no       | Only these account types see and can run the action: `root`, `admin`, `user`, `guest`. Default: everyone. `admin` does not include `root`: list both. |
 
 Targets:
 
-| Target                | Where                                    | Context                                                                                    |
-| --------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `item.detail.actions` | The "more" menu on the item details page | `context.libraryItem` is the item. Users can only run the action on items they can access. |
+| Target                    | Where                                                 | Context                                                                                                     |
+| ------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `item.detail.actions`     | The "more" menu on the item page                      | `context.libraryItem`                                                                                       |
+| `item.card.actions`       | The "more" menu on book and podcast cards             | `context.libraryItem`                                                                                       |
+| `item.detail.panel`       | A panel on the item page, filled by `onPanel`         | `context.libraryItem`                                                                                       |
+| `episode.actions`         | A menu on each episode on a podcast's page            | `context.libraryItem` (the podcast) and `context.episode`                                                   |
+| `library.toolbar.actions` | The menu in the toolbar of the library and home pages | `context.library`                                                                                           |
+| `series.actions`          | The menu in the toolbar of a series page              | `context.series`, and `context.libraryItemIds`: the ids of the books in the series that the user can access |
+| `author.actions`          | A menu next to the name on an author page             | `context.author`                                                                                            |
+
+Users can only run actions on, and see panels for, things they can access: the server checks before it calls the plugin. The context values are plain JSON as the API returns them.
 
 When a user clicks an extension, the client shows the prompt (if there is one), then sends the action to the server, which calls the plugin's `onAction`. The message or error the plugin returns is shown to the user. Extensions appear and disappear in open browser tabs as plugins start and stop.
+
+#### Panels
+
+The item page loads each `item.detail.panel` extension from the plugin's `onPanel` hook. Return `null` to show nothing, or:
+
+```js
+{
+  title: 'Ratings', // optional, defaults to the extension label
+  text: 'Plain text. Line breaks are kept.',
+  rows: [{ label: 'Average', value: 4.5 }], // value: string, number, boolean or null
+  links: [{ label: 'Open on example.com', url: 'https://example.com/book/1' }]
+}
+```
+
+Panels are plain text: nothing is shown as HTML. `title` can be up to 200 characters, `text` up to 10000. Up to 100 rows (labels up to 200 characters, values up to 2000) and 20 links, which must be http(s) URLs and open in a new tab. A panel that breaks these limits is not shown, and the error is logged.
+
+### Scheduled jobs
+
+```json
+"jobs": [
+  {
+    "name": "reportSummary",
+    "label": "Send report summary",
+    "description": "Shown on the plugin settings page",
+    "schedule": "0 8 * * *"
+  }
+]
+```
+
+`schedule` is a cron expression with 5 fields (minute, hour, day of month, month, day of week), in the server's time zone. The server calls `onJob(context, jobName)` on the schedule while the plugin runs. If the job is still running when it is due again, that run is skipped. A plugin can have up to 20 jobs.
+
+The plugin settings page lists the jobs with their schedule, next run and last run, and admins can run a job at once with "Run now". Return `{ message }` or `{ error }`: it is shown as the result of the last run. A job can run for up to an hour; then `context.signal` aborts and the run is marked as failed.
+
+### API routes
+
+Plugins can answer HTTP requests under `/api/plugins/{plugin id}/routes/...`, for other apps and scripts.
+
+```json
+"routes": [
+  { "method": "GET", "path": "/reports", "access": "admin" },
+  { "method": "DELETE", "path": "/reports/:libraryItemId", "access": "admin" }
+]
+```
+
+| Key      | Required | Description                                                                                                      |
+| -------- | -------- | ---------------------------------------------------------------------------------------------------------------- |
+| `method` | yes      | `GET`, `POST`, `PUT`, `PATCH` or `DELETE`                                                                        |
+| `path`   | yes      | `/`, or segments that each start with `/`: letters, numbers, `-`, `_`, `.` and `~`, or a `:name` parameter.      |
+| `access` | no       | Who can call the route: `user` (every signed-in user), `admin` (admins and root) or `root`. Defaults to `admin`. |
+
+Requests need a signed-in user or an API key (Settings > API Keys), like the rest of the API. Routes are matched in the order of the manifest, and a plugin can have up to 50.
+
+The server calls `onRequest(context, request)`, with `context.user` set to the user who sent the request. `request` is `{ method, path, route, params, query, body, headers }`: `route` is the matched `path` from the manifest, `params` the values of its `:name` parameters, and `body` the parsed JSON or form body (`{}` when the request has none). The `Authorization` and `Cookie` headers are left out.
+
+Return `{ status, body }`. `body` is sent as JSON. `status` defaults to `200` and must be 200 to 299 or 400 to 599: plugins cannot set headers, so they cannot redirect. Return nothing for `204 No Content`. If `onRequest` throws or returns something else, the response is `500`; if it takes longer than 30 seconds, `504`.
+
+### Metadata providers
+
+```json
+"metadataProviders": [{ "name": "bookCatalog", "label": "My Book Catalog" }]
+```
+
+Providers are for books: podcasts are not supported yet. While the plugin runs, each provider is listed in Match, in cover search and in the library settings for books, like a custom metadata provider. Searches call `onMetadataSearch(context, providerName, query)`, with `query` `{ title, author, isbn, asin, mediaType }` (`author`, `isbn` and `asin` can be `null`). Return a list of matches in the format of [custom metadata providers](https://github.com/advplyr/audiobookshelf/blob/master/custom-metadata-provider-specification.yaml): `title`, `subtitle`, `author`, `narrator`, `publisher`, `publishedYear`, `description`, `cover`, `isbn`, `asin`, `genres`, `tags`, `series` (`[{ series, sequence }]`), `language` and `duration`. Up to 50 matches are used. Descriptions are cleaned of unsafe HTML.
+
+A search that throws, or that takes longer than the provider timeout of the server, returns no matches, and the error is logged. A library that uses a plugin provider keeps it as its setting while the plugin is stopped, and matches with it return nothing until the plugin runs again.
+
+### Settings for each user
+
+`userConfig` is a settings form that each user fills in for themselves on their account page. It takes the same form fields as `config`, except `user` fields.
+
+```json
+"userConfig": {
+  "description": "Shown above the form",
+  "formFields": [{ "name": "shareFinished", "type": "checkbox", "label": "Tell the webhook when I finish an item", "default": true }]
+}
+```
+
+In hooks run for a user (`onAction`, `onPanel`, `onRequest` and `onUserConfigSave`), `context.userConfig` holds that user's settings, with defaults for fields they never saved, and `context.userStorage` is storage for that user. Anywhere else, use `context.users.getConfig(userId)`, `context.users.listWithConfig()` and `context.users.storage(userId)`.
+
+When a user saves their settings while the plugin runs, the server calls `onUserConfigSave(context, values)` first, with `context.userConfig` still holding the previous settings. Return `{ error }` to reject them. User settings and storage are deleted with the user, and with the plugin's data when it is uninstalled with "Also delete its settings and saved data".
+
+### Translations
+
+Every text in the manifest can have a translation key next to it: `labelKey` for `label`, `descriptionKey` for `description`, `placeholderKey` for `placeholder` and `messageKey` for a prompt's `message`. Add the translations to `localization` at the root of the manifest:
+
+```json
+{
+  "description": "Lets users report problems",
+  "descriptionKey": "PluginDescription",
+  "extensions": [{ "name": "reportItem", "target": "item.detail.actions", "label": "Report an issue", "labelKey": "ActionReport" }],
+  "localization": {
+    "de": { "PluginDescription": "Benutzer können Probleme melden", "ActionReport": "Problem melden" },
+    "pt-br": { "ActionReport": "Relatar um problema" }
+  }
+}
+```
+
+The web client shows the text in the language the user chose. For a language with a region, such as `de-at`, it falls back to the language without region (`de`), then to the text in the manifest. Language codes are those of the web client, in lower case. Keys start with a letter and contain letters, numbers, `.`, `_` and `-`. `localization` can be at most 256 KB of JSON. Metadata provider labels, plugin names, and text that hooks return are not translated.
 
 ### index.js
 
@@ -275,7 +418,7 @@ module.exports.init = async (context) => {}
 // Optional: called when the plugin stops
 module.exports.shutdown = async (context) => {}
 
-// Required if the manifest has extensions: called when a user runs an extension
+// Required if the manifest has extensions with actions: called when a user runs an extension
 module.exports.onAction = async (context, actionName, target, data) => {
   return { message: 'Done' } // or { error: 'Something went wrong' }
 }
@@ -286,41 +429,55 @@ module.exports.onConfigSave = async (context, config) => {
 }
 ```
 
-| Hook           | Arguments                           | Called                                                                                                        | Time limit                                    |
-| -------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `init`         | `context`                           | When the plugin starts: at server start, and when it is enabled, reloaded or updated                          | 30 seconds, or the plugin is marked as failed |
-| `shutdown`     | `context`                           | When the plugin stops: when it is disabled, reloaded, updated or uninstalled, and when the server stops       | 10 seconds, then the plugin is stopped anyway |
-| `onAction`     | `context, actionName, target, data` | When a user runs an extension. `data` holds the validated prompt values.                                      | 30 seconds, then the user gets an error       |
-| `onConfigSave` | `context, config`                   | When an admin saves the settings while the plugin runs. `config` holds the validated settings, not yet saved. | 30 seconds, then the settings are not saved   |
+| Hook               | Arguments                           | Called                                                                                                        | Time limit                                    |
+| ------------------ | ----------------------------------- | ------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `init`             | `context`                           | When the plugin starts: at server start, and when it is enabled, reloaded or updated                          | 30 seconds, or the plugin is marked as failed |
+| `shutdown`         | `context`                           | When the plugin stops: when it is disabled, reloaded, updated or uninstalled, and when the server stops       | 10 seconds, then the plugin is stopped anyway |
+| `onAction`         | `context, actionName, target, data` | When a user runs an extension. `data` holds the validated prompt values.                                      | 30 seconds, then the user gets an error       |
+| `onConfigSave`     | `context, config`                   | When an admin saves the settings while the plugin runs. `config` holds the validated settings, not yet saved. | 30 seconds, then the settings are not saved   |
+| `onPanel`          | `context, extensionName, target`    | When the item page shows a panel extension                                                                    | 30 seconds, then no panel is shown            |
+| `onJob`            | `context, jobName`                  | On the schedule of a job, or when an admin runs it                                                            | 1 hour, then the run is marked as failed      |
+| `onRequest`        | `context, request`                  | For requests to the plugin's API routes                                                                       | 30 seconds, then the response is `504`        |
+| `onMetadataSearch` | `context, providerName, query`      | When a user searches with one of the plugin's metadata providers                                              | The server's metadata provider timeout        |
+| `onUserConfigSave` | `context, values`                   | When a user saves their settings while the plugin runs                                                        | 30 seconds, then the settings are not saved   |
 
-`onAction` and `onConfigSave` return `{ message }` to show a message, or `{ error }` to fail. Saved settings keys that are not form fields are kept.
+A plugin must export the hooks its manifest needs: `onAction` for action extensions, `onPanel` for panels, `onJob` for jobs, `onRequest` for routes and `onMetadataSearch` for metadata providers. Otherwise it fails to start.
 
-When a plugin stops, its event handlers are removed for you. Stop your own timers and close connections in `shutdown`, or they keep running in the server after the plugin was disabled or updated.
+`onAction`, `onConfigSave`, `onJob` and `onUserConfigSave` return `{ message }` to show a message, or `{ error }` to fail. Saved settings keys that are not form fields are kept.
+
+When a hook times out or the plugin stops, `context.signal` aborts. Pass it to `fetch` and other calls that take an `AbortSignal`, so they stop too. The plugin's own code keeps running after a time limit: the server only stops waiting for it.
+
+When a plugin stops, its event handlers and scheduled jobs are removed for you. Stop your own timers and close connections in `shutdown`, or they keep running in the server after the plugin was disabled or updated.
 
 If a hook or an event handler throws, the error is logged and the server keeps running. Errors from code that runs outside hooks and event handlers, such as a timer or a promise you do not await, are not caught for you. Catch them yourself: **an unhandled promise rejection stops the server.**
 
 ### Plugin API (version 1)
 
-Plugins with `"apiVersion": 1` in their manifest get this `context` in every hook. It only changes with a new API version, except `internals`.
+Plugins with `"apiVersion": 1` in their manifest get this `context` in every hook. It only changes with a new API version, except `internals`. Functions that read or write the database return promises.
 
-| Property                                     | Description                                                                                                                                                           |
-| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apiVersion`                                 | `1`                                                                                                                                                                   |
-| `plugin`                                     | `{ id, name, version, path, isDev }`                                                                                                                                  |
-| `log.debug()`, `info()`, `warn()`, `error()` | Write to the server log, prefixed with the plugin name                                                                                                                |
-| `events.on(name, handler)`                   | Run `handler(payload)` after a [server event](#server-events). Returns a function that removes the handler. Can only be called while the plugin starts or runs.       |
-| `events.names`                               | The names of all server events                                                                                                                                        |
-| `storage.get(key)`                           | A copy of the stored value, or `undefined`                                                                                                                            |
-| `storage.set(key, value)`                    | Store a JSON value (string, number, boolean, null, array or object). Returns a promise. `undefined` deletes the key.                                                  |
-| `storage.delete(key)`, `storage.getAll()`    | Delete a key; get a copy of all stored values                                                                                                                         |
-| `getConfig()`                                | A copy of the saved settings, passwords included                                                                                                                      |
-| `libraryItems.get(id)`                       | The library item as the API returns it, or `null`                                                                                                                     |
-| `users.get(id)`                              | `{ id, username, type, isActive }`, or `null`                                                                                                                         |
-| `user`                                       | `onAction` only: `{ id, username, type }` of the user who ran the action                                                                                              |
-| `libraryItem`                                | `onAction` only, for `item.*` targets: the library item, as from `libraryItems.get`                                                                                   |
-| `internals`                                  | `{ Logger, Database, SocketAuthority, TaskManager, ShareManager, RssFeedManager, PodcastManager }`. Server internals: **not** stable, they can change in any release. |
+| Property                                                                  | Description                                                                                                                                                           |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apiVersion`                                                              | `1`                                                                                                                                                                   |
+| `plugin`                                                                  | `{ id, name, version, path, isDev }`                                                                                                                                  |
+| `log.debug()`, `info()`, `warn()`, `error()`                              | Write to the server log, prefixed with the plugin name                                                                                                                |
+| `events.on(name, handler)`                                                | Run `handler(payload)` after a [server event](#server-events). Returns a function that removes the handler. Can only be called while the plugin starts or runs.       |
+| `events.names`                                                            | The names of all server events                                                                                                                                        |
+| `storage.get(key)`                                                        | A copy of the stored value, or `undefined`                                                                                                                            |
+| `storage.set(key, value)`                                                 | Store a JSON value (string, number, boolean, null, array or object). Returns a promise. `undefined` deletes the key.                                                  |
+| `storage.delete(key)`, `storage.getAll()`                                 | Delete a key; get a copy of all stored values                                                                                                                         |
+| `getConfig()`                                                             | A copy of the saved settings, passwords included                                                                                                                      |
+| `libraryItems.get(id)`                                                    | The library item as the API returns it, or `null`                                                                                                                     |
+| `users.get(id)`                                                           | `{ id, username, type, isActive }`, or `null`                                                                                                                         |
+| `users.getConfig(userId)`                                                 | The user's [settings](#settings-for-each-user) for the plugin, with defaults, or `null` for an unknown user                                                           |
+| `users.listWithConfig()`                                                  | `[{ user: { id, username, type }, config }]` for the active users who saved settings for the plugin                                                                   |
+| `users.storage(userId)`                                                   | Storage for the user, with the same functions as `storage`. Throws for an unknown user.                                                                               |
+| `signal`                                                                  | In hooks: an `AbortSignal` that aborts when the hook times out or the plugin stops                                                                                    |
+| `user`                                                                    | In `onAction`, `onPanel`, `onRequest` and `onUserConfigSave`: `{ id, username, type }` of the user                                                                    |
+| `userConfig`, `userStorage`                                               | With `user`: that user's settings for the plugin and their storage                                                                                                    |
+| `libraryItem`, `episode`, `library`, `series`, `libraryItemIds`, `author` | In `onAction` and `onPanel`: what the extension is used on, see the [targets](#extensions)                                                                            |
+| `internals`                                                               | `{ Logger, Database, SocketAuthority, TaskManager, ShareManager, RssFeedManager, PodcastManager }`. Server internals: **not** stable, they can change in any release. |
 
-Storage is kept in the database with the plugin's settings, and survives updates and reinstalls. Keys are strings of 1 to 200 characters, and all stored values together can be at most 1,048,576 characters of JSON. Writes are saved one after another, in the order they were made.
+Storage is kept in the database with the plugin's settings, and survives updates and reinstalls. Keys are strings of 1 to 200 characters, and all stored values together can be at most 1,048,576 characters of JSON, for the plugin and for each user. Writes are saved one after another, in the order they were made.
 
 #### Server events
 
@@ -350,7 +507,7 @@ module.exports.init = async (context) => {
 
 ### API version 0
 
-Plugins without `apiVersion`, like the ones written for the first proposal in discussion #3744, get server internals instead of the plugin API. They keep working, but they use parts of the server that can change in any release, so new plugins should use version 1.
+Plugins without `apiVersion`, like the ones written for the first proposal in discussion #3744, get server internals instead of the plugin API. They keep working, but they use parts of the server that can change in any release, so new plugins should use version 1. Version 0 plugins can only use `config`, and extensions with the `item.detail.actions` target.
 
 | Property          | Description                                                                                                                                                                    |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -373,32 +530,36 @@ Sequelize hooks that a version 0 plugin adds in `init`, for example on `Database
 
 All routes return `404` when plugins are off.
 
-| Route                                  | Access | Description                                                                                                                                                                                                                         |
-| -------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/plugins`                     | admin  | Every plugin folder found, with status, errors, manifest and settings. Passwords are left out: `secretsSet` lists the password fields that have a value. Also `pluginsPath`, `devPluginsPath`, `loadError` and the server `events`. |
-| `GET /api/plugins/:id`                 | admin  | One plugin                                                                                                                                                                                                                          |
-| `POST /api/plugins/:id/config`         | admin  | Body `{ "config": { ... } }`. Validates the settings, calls `onConfigSave` if the plugin runs, and saves them. An empty password keeps the saved one, `null` removes it.                                                            |
-| `POST /api/plugins/:id/enable`         | root   | Body `{ "hash": "..." }`, the `hash` from `GET /api/plugins`, needed when the plugin needs approval. Approves and starts the plugin. `409` if the files changed.                                                                    |
-| `POST /api/plugins/:id/disable`        | root   | Stops the plugin until it is enabled again                                                                                                                                                                                          |
-| `POST /api/plugins/:id/reload`         | root   | Stops the plugin, reads its files again, and starts it if it is enabled and approved                                                                                                                                                |
-| `DELETE /api/plugins/:id?deleteData=1` | root   | Stops the plugin and deletes its folder. With `deleteData=1`, also its settings and storage.                                                                                                                                        |
-| `POST /api/plugins/reload`             | root   | Stops all plugins, reads the plugins folders again and starts the enabled ones                                                                                                                                                      |
-| `POST /api/plugins/:id/action`         | users  | Body `{ "extension": "name", "entityId": "<library item id>", "data": { ... } }`. Runs `onAction`.                                                                                                                                  |
-| `GET /api/plugins/extensions`          | users  | The extensions the user can use, grouped by plugin                                                                                                                                                                                  |
-| `GET /api/plugins/repositories`        | admin  | The plugin repositories                                                                                                                                                                                                             |
-| `POST /api/plugins/repositories`       | root   | Body `{ "url": "..." }`. Downloads the index and adds the repository if the index is valid.                                                                                                                                         |
-| `DELETE /api/plugins/repositories/:id` | root   | Removes a repository. Its plugins stay installed.                                                                                                                                                                                   |
-| `GET /api/plugins/catalog?refresh=1`   | admin  | The plugins in all repositories, with what can be installed. `refresh=1` downloads the indexes again.                                                                                                                               |
-| `POST /api/plugins/install`            | root   | Body `{ "repositoryId": "...", "pluginId": "...", "version": "1.0.0" }`. Installs or updates a plugin. Without `version`, installs the newest version that works with this server.                                                  |
+| Route                                               | Access    | Description                                                                                                                                                                                                                         |
+| --------------------------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/plugins`                                  | admin     | Every plugin folder found, with status, errors, manifest and settings. Passwords are left out: `secretsSet` lists the password fields that have a value. Also `pluginsPath`, `devPluginsPath`, `loadError` and the server `events`. |
+| `GET /api/plugins/:id`                              | admin     | One plugin, with its `jobs` (schedule, `isRunning`, `lastRun`) and its `metadataProviders`                                                                                                                                          |
+| `POST /api/plugins/:id/config`                      | admin     | Body `{ "config": { ... } }`. Validates the settings, calls `onConfigSave` if the plugin runs, and saves them. An empty password keeps the saved one, `null` removes it.                                                            |
+| `POST /api/plugins/:id/enable`                      | root      | Body `{ "hash": "..." }`, the `hash` from `GET /api/plugins`, needed when the plugin needs approval. Approves and starts the plugin. `409` if the files changed.                                                                    |
+| `POST /api/plugins/:id/disable`                     | root      | Stops the plugin until it is enabled again                                                                                                                                                                                          |
+| `POST /api/plugins/:id/reload`                      | root      | Stops the plugin, reads its files again, and starts it if it is enabled and approved                                                                                                                                                |
+| `DELETE /api/plugins/:id?deleteData=1`              | root      | Stops the plugin and deletes its folder. With `deleteData=1`, also its settings and storage, and those of every user.                                                                                                               |
+| `POST /api/plugins/reload`                          | root      | Stops all plugins, reads the plugins folders again and starts the enabled ones                                                                                                                                                      |
+| `POST /api/plugins/:id/jobs/:jobName/run`           | admin     | Runs a job now. `202` with `{ job }`. `409` if the job is already running or the plugin does not run.                                                                                                                               |
+| `POST /api/plugins/:id/action`                      | users     | Body `{ "extension": "name", "entityId": "...", "data": { ... } }`. `entityId` is the id of the library item, episode, library, series or author, depending on the target. Runs `onAction`.                                         |
+| `GET /api/plugins/:id/panels/:extension?entityId=…` | users     | Runs `onPanel` for a panel extension and returns `{ panel }`. `panel` is `null` when there is nothing to show.                                                                                                                      |
+| `GET /api/plugins/extensions?lang=de`               | users     | The extensions the user can use, grouped by plugin. With `lang`, `strings` holds each plugin's translations for that language.                                                                                                      |
+| `GET /api/plugins/user-settings`                    | users     | The running plugins with `userConfig`, with the user's settings. Passwords are left out.                                                                                                                                            |
+| `POST /api/plugins/:id/user-config`                 | users     | Body `{ "config": { ... } }`. Validates the user's settings, calls `onUserConfigSave`, and saves them.                                                                                                                              |
+| `/api/plugins/:id/routes/...`                       | the route | The plugin's [API routes](#api-routes)                                                                                                                                                                                              |
+| `GET /api/plugins/repositories`                     | admin     | The plugin repositories                                                                                                                                                                                                             |
+| `POST /api/plugins/repositories`                    | root      | Body `{ "url": "..." }`. Downloads the index and adds the repository if the index is valid.                                                                                                                                         |
+| `DELETE /api/plugins/repositories/:id`              | root      | Removes a repository. Its plugins stay installed.                                                                                                                                                                                   |
+| `GET /api/plugins/catalog?refresh=1`                | admin     | The plugins in all repositories, with what can be installed. `refresh=1` downloads the indexes again.                                                                                                                               |
+| `POST /api/plugins/install`                         | root      | Body `{ "repositoryId": "...", "pluginId": "...", "version": "1.0.0" }`. Installs or updates a plugin. Without `version`, installs the newest version that works with this server.                                                  |
 
-When plugins are enabled, the login and `POST /api/authorize` responses include `plugins`: each running plugin's `id`, `name`, `version` and the `extensions` the user can use. Plugin settings are never sent to non-admin users.
+When plugins are enabled, the login and `POST /api/authorize` responses include `plugins`: each running plugin's `id`, `name`, `version`, `hasUserConfig` and the `extensions` the user can use. Plugin settings are never sent to non-admin users.
 
-When plugins start, stop or change, the server sends the socket event `plugins_updated`, without data, to all clients. Clients then load `GET /api/plugins/extensions` again.
+When plugins start, stop or change, the server sends the socket event `plugins_updated`, without data, to all clients. Clients then load `GET /api/plugins/extensions` again. When a job starts or finishes, admins get the socket event `plugin_job_updated` with `{ pluginId, job }`.
 
 ## Not done yet
 
 - Running plugins outside the server process, and permissions declared in the manifest. Plugins can still do anything the server can, and an unhandled promise rejection in a plugin stops the server.
-- More extension targets (other pages and entities), and extensions in the mobile apps.
-- Translations for plugin text (`localization` in the manifest).
-- Per-user plugin settings.
+- Extensions in the mobile apps. The apps do not show plugin actions, panels or user settings yet.
+- Plugin pages: plugins cannot add their own pages to the web client.
 - Signed plugins. A repository's index and its zips usually come from the same place, so whoever controls a repository can serve any code.

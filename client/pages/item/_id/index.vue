@@ -128,6 +128,8 @@
             <button v-if="isDescriptionClamped" class="py-0.5 flex items-center text-slate-300 hover:text-white" @click="showFullDescription = !showFullDescription">{{ showFullDescription ? $strings.ButtonReadLess : $strings.ButtonReadMore }} <span class="material-symbols text-xl pl-1" v-html="showFullDescription ? 'expand_less' : '&#xe313;'" /></button>
           </div>
 
+          <plugins-item-panels v-if="$store.getters['getPluginsEnabled']" :library-item-id="libraryItemId" />
+
           <tables-chapters-table v-if="chapters.length" :library-item="libraryItem" class="mt-6" />
 
           <tables-tracks-table v-if="tracks.length" :title="$strings.LabelStatsAudioTracks" :tracks="tracksWithAudioFile" :is-file="isFile" :library-item-id="libraryItemId" class="mt-6" />
@@ -143,15 +145,11 @@
 
     <modals-podcast-episode-feed v-model="showPodcastEpisodeFeed" :library-item="libraryItem" :episodes="podcastFeedEpisodes" :download-queue="episodeDownloadsQueued" :episodes-downloading="episodesDownloading" />
     <modals-bookmarks-modal v-model="showBookmarksModal" :bookmarks="bookmarks" :playback-rate="1" :library-item-id="libraryItemId" hide-create @select="selectBookmark" />
-    <modals-plugin-extension-modal v-model="showPluginExtensionModal" :plugin-extension="selectedPluginExtension" :entity-id="libraryItemId" />
   </div>
 </template>
 
 <script>
-import pluginExtensionsMixin from '@/mixins/pluginExtensions'
-
 export default {
-  mixins: [pluginExtensionsMixin],
   async asyncData({ store, params, app, redirect, route }) {
     if (!store.state.user.user) {
       return redirect(`/login?redirect=${route.path}`)
@@ -177,8 +175,6 @@ export default {
   },
   data() {
     return {
-      showPluginExtensionModal: false,
-      selectedPluginExtension: null,
       resettingProgress: false,
       isProcessingReadUpdate: false,
       fetchingRSSFeed: false,
@@ -447,6 +443,7 @@ export default {
       return items
     },
     pluginExtensions() {
+      if (!this.$store.getters['getPluginsEnabled']) return []
       return this.$store.getters['getPluginExtensions']('item.detail.actions')
     }
   },
@@ -799,12 +796,8 @@ export default {
     },
     pluginExtensionClick(pluginExtension) {
       if (!pluginExtension) return
-      if (pluginExtension.extension.prompt) {
-        this.selectedPluginExtension = pluginExtension
-        this.showPluginExtensionModal = true
-      } else {
-        this.runPluginExtensionAction(pluginExtension, this.libraryItemId)
-      }
+      // The layout runs the action, or shows its prompt first
+      this.$eventBus.$emit('plugin-extension-click', { pluginExtension, entityId: this.libraryItemId })
     }
   },
   mounted() {
