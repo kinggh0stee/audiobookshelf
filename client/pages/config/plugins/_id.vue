@@ -16,20 +16,22 @@
       <p v-if="plugin.owner" class="text-sm text-gray-300 mb-2">{{ $strings.LabelAuthor }}: {{ plugin.owner }}</p>
       <p v-if="plugin.description" class="text-gray-200 mb-4">{{ plugin.description }}</p>
 
-      <div v-if="plugin.documentationUrl || plugin.repositoryUrl" class="flex flex-wrap items-center mb-4 text-sm">
-        <a v-if="plugin.documentationUrl" :href="plugin.documentationUrl" target="_blank" rel="noopener noreferrer" class="flex items-center text-blue-400 hover:underline mr-6"> <span class="material-symbols text-base mr-1">menu_book</span>{{ $strings.LabelDocumentation }} </a>
-        <a v-if="plugin.repositoryUrl" :href="plugin.repositoryUrl" target="_blank" rel="noopener noreferrer" class="flex items-center text-blue-400 hover:underline"> <span class="material-symbols text-base mr-1">code</span>{{ $strings.LabelRepository }} </a>
+      <div v-if="documentationUrl || repositoryUrl" class="flex flex-wrap items-center mb-4 text-sm">
+        <a v-if="documentationUrl" :href="documentationUrl" target="_blank" rel="noopener noreferrer" class="flex items-center text-blue-400 hover:underline mr-6"> <span class="material-symbols text-base mr-1">menu_book</span>{{ $strings.LabelDocumentation }} </a>
+        <a v-if="repositoryUrl" :href="repositoryUrl" target="_blank" rel="noopener noreferrer" class="flex items-center text-blue-400 hover:underline"> <span class="material-symbols text-base mr-1">code</span>{{ $strings.LabelRepository }} </a>
       </div>
+
+      <p v-if="plugin.status !== 'running'" class="text-sm text-warning mb-4">{{ plugin.hasRecord ? $strings.MessagePluginNotRunning : $strings.MessagePluginEnableToChangeSettings }}</p>
 
       <div class="w-full h-px bg-white/10 my-4" />
 
       <form v-if="configFormFields.length" @submit.prevent="submitForm">
         <p v-if="configDescription" class="text-gray-200 mb-2">{{ configDescription }}</p>
-        <plugins-form-fields v-model="newConfig" :form-fields="configFormFields" :id-prefix="`plugin-config-${plugin.id}`" :disabled="saving" />
+        <plugins-form-fields v-model="newConfig" :form-fields="configFormFields" :secrets-set="plugin.secretsSet || []" :id-prefix="`plugin-config-${plugin.id}`" :disabled="saving || !plugin.hasRecord" />
 
         <div class="flex items-center justify-between pt-4">
           <ui-btn :disabled="saving || !hasUpdates" type="button" @click="resetChanges">{{ $strings.ButtonReset }}</ui-btn>
-          <ui-btn :loading="saving" :disabled="!hasUpdates" type="submit">{{ $strings.ButtonSave }}</ui-btn>
+          <ui-btn :loading="saving" :disabled="!hasUpdates || !plugin.hasRecord" type="submit">{{ $strings.ButtonSave }}</ui-btn>
         </div>
       </form>
       <p v-else class="text-gray-300">{{ $strings.MessagePluginHasNoConfig }}</p>
@@ -70,11 +72,20 @@ export default {
     configDescription() {
       return this.plugin.manifest?.config?.description || null
     },
+    documentationUrl() {
+      return this.safeUrl(this.plugin.documentationUrl)
+    },
+    repositoryUrl() {
+      return this.safeUrl(this.plugin.repositoryUrl)
+    },
     savedConfig() {
       const config = this.plugin.config || {}
       const values = this.getPluginFormDefaults(this.configFormFields)
       this.configFormFields.forEach((field) => {
-        if (config[field.name] !== undefined && config[field.name] !== null) {
+        if (field.type === 'password') {
+          // The server never sends saved passwords. An empty value keeps the saved one.
+          values[field.name] = ''
+        } else if (config[field.name] !== undefined && config[field.name] !== null) {
           values[field.name] = config[field.name]
         }
       })
@@ -85,6 +96,9 @@ export default {
     }
   },
   methods: {
+    safeUrl(url) {
+      return typeof url === 'string' && /^https?:\/\//i.test(url) ? url : null
+    },
     resetChanges() {
       this.newConfig = { ...this.savedConfig }
     },
@@ -102,10 +116,23 @@ export default {
       } finally {
         this.saving = false
       }
+    },
+    async pluginsUpdated() {
+      // Keep the status current. Unsaved changes in the form stay.
+      const plugin = await this.$axios.$get(`/api/plugins/${encodeURIComponent(this.plugin.id)}`).catch((error) => {
+        console.error('Failed to get plugin', error)
+        return null
+      })
+      if (plugin) this.plugin = plugin
+      else this.$router.replace('/config/plugins')
     }
   },
   mounted() {
     this.resetChanges()
+    this.$eventBus.$on('plugins-updated', this.pluginsUpdated)
+  },
+  beforeDestroy() {
+    this.$eventBus.$off('plugins-updated', this.pluginsUpdated)
   }
 }
 </script>

@@ -17,6 +17,7 @@ const Backup = require('../objects/Backup')
 const CacheManager = require('./CacheManager')
 const NotificationManager = require('./NotificationManager')
 const PluginManager = require('./PluginManager')
+const { readPluginBackupState, restorePluginBackupState } = require('../utils/pluginBackupState')
 
 class BackupManager {
   constructor() {
@@ -212,6 +213,16 @@ class BackupManager {
       return res.status(500).send('Invalid backup file. Does not include absdatabase.sqlite. This might be from an older Audiobookshelf server.')
     }
 
+    // A backup is a database file anyone can edit. Read the plugin state that restoring it must not change.
+    let pluginState = null
+    try {
+      pluginState = await readPluginBackupState()
+    } catch (error) {
+      Logger.error(`[BackupManager] Failed to read the plugin state before applying the backup`, error)
+      await zip.close()
+      return res.status(500).send('Failed to read the current database')
+    }
+
     await Database.disconnect()
 
     const dbPath = Path.join(global.ConfigPath, 'absdatabase.sqlite')
@@ -258,10 +269,10 @@ class BackupManager {
     // Reset api cache, set hooks again
     await apiCacheManager.reset()
 
-    // Reconnecting the db removed any model hooks that plugins added in init
-    if (PluginManager.loadedPlugins.length) {
-      Logger.warn(`[BackupManager] Restart the server so plugins run init again with the restored database`)
-    }
+    // Keep plugin approvals and repositories as they were, then start plugins again:
+    // their records changed, and reconnecting removed model hooks they added
+    await restorePluginBackupState(pluginState)
+    await PluginManager.reloadAll()
 
     // Clear metadata cache
     await CacheManager.purgeAll()

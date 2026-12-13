@@ -1,92 +1,102 @@
 /**
- * Example audiobookshelf plugin. See ../README.md for the plugin API.
+ * Example audiobookshelf plugin, written for plugin API version 1. See ../README.md for the plugin API.
  *
- * Install by copying this folder to {metadata}/plugins/example-plugin
- * and starting the server with ALLOW_PLUGINS=1.
+ * Install by copying this folder to {metadata}/plugins/example-plugin, starting the server
+ * with ALLOW_PLUGINS=1, and approving the plugin on the Plugins page as the root user.
  */
 
 const MAX_REPORTS = 500
 
 /**
- * POST json to the configured webhook. Errors are logged, never thrown,
- * because this also runs from a database hook where an unhandled
- * rejection would stop the server.
+ * POST json to the configured webhook. Errors are logged, never thrown.
  *
- * @param {Object} context plugin context
+ * @param {Object} context plugin API
  * @param {Object} body
  * @returns {Promise<boolean>} true if sent
  */
 async function sendWebhook(context, body) {
-  const webhookUrl = context.pluginInstance.config?.webhookUrl
+  const { webhookUrl, webhookToken } = context.getConfig()
   if (!webhookUrl) return false
+  const headers = { 'Content-Type': 'application/json' }
+  if (webhookToken) headers.Authorization = `Bearer ${webhookToken}`
   try {
     const response = await fetch(webhookUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(10000)
     })
     if (!response.ok) throw new Error(`Webhook responded with status ${response.status}`)
     return true
   } catch (error) {
-    context.Logger.error(`[ExamplePlugin] Failed to send webhook: ${error.message}`)
+    context.log.error(`Failed to send webhook: ${error.message}`)
     return false
   }
 }
 
 /**
- * Called once when the server starts
+ * Called when the plugin starts: when the server starts, and when the plugin is enabled, reloaded or updated
  *
- * @param {Object} context
+ * @param {Object} context plugin API
  */
 module.exports.init = async (context) => {
-  const { Database, Logger } = context
+  // Server events arrive after the change is saved, so a slow webhook never delays the server.
+  // Errors thrown by handlers, also async ones, are logged.
+  context.events.on('mediaProgress.finished', async ({ mediaProgress }) => {
+    if (!context.getConfig().notifyOnFinished) return
 
-  // React to server events with Sequelize model hooks
-  Database.mediaProgressModel.addHook('afterSave', 'examplePluginFinished', (mediaProgress) => {
-    if (!mediaProgress.isFinished || !mediaProgress.changed('isFinished')) return
-    if (!context.pluginInstance.config?.notifyOnFinished) return
-
-    // Do not return the promise, so a slow webhook never delays saving progress
-    sendWebhook(context, {
+    const user = await context.users.get(mediaProgress.userId)
+    const libraryItem = mediaProgress.libraryItemId ? await context.libraryItems.get(mediaProgress.libraryItemId) : null
+    await sendWebhook(context, {
       event: 'finished',
       userId: mediaProgress.userId,
-      mediaItemId: mediaProgress.mediaItemId,
-      mediaItemType: mediaProgress.mediaItemType
+      username: user?.username || null,
+      libraryItemId: mediaProgress.libraryItemId,
+      episodeId: mediaProgress.episodeId,
+      title: libraryItem?.media?.metadata?.title || null
     })
   })
 
-  Logger.info('[ExamplePlugin] Initialized')
+  context.log.info('Started')
+}
+
+/**
+ * Called when the plugin stops: when it is disabled, reloaded, updated or uninstalled, and when the server stops.
+ * Event handlers are removed for you. Stop your own timers and close connections here.
+ *
+ * @param {Object} context plugin API
+ */
+module.exports.shutdown = async (context) => {
+  context.log.info('Stopped')
 }
 
 /**
  * Called when a user clicks one of the plugin's extensions
  *
- * @param {Object} context includes `user` and, for item targets, `libraryItem`
+ * @param {Object} context plugin API, with `user` and, for item targets, `libraryItem`
  * @param {string} actionName extension name from manifest.json
  * @param {string} target extension target
  * @param {Object} data values from the extension prompt
  * @returns {Promise<{ message?: string, error?: string }>}
  */
 module.exports.onAction = async (context, actionName, target, data) => {
-  const { Logger, pluginInstance, user, libraryItem } = context
-  const reports = pluginInstance.extraData?.reports || []
+  const { user, libraryItem } = context
+  const reports = context.storage.get('reports') || []
 
   if (actionName === 'reportItem') {
     const report = {
       libraryItemId: libraryItem.id,
-      title: libraryItem.media.title,
+      title: libraryItem.media.metadata.title,
       userId: user.id,
       username: user.username,
       issue: data.issue,
       details: data.details,
       createdAt: Date.now()
     }
-    Logger.info(`[ExamplePlugin] "${user.username}" reported "${report.issue}" for "${report.title}": ${report.details || '(no details)'}`)
+    context.log.info(`"${user.username}" reported "${report.issue}" for "${report.title}": ${report.details || '(no details)'}`)
 
-    // extraData is the plugin's own storage on its db record
-    pluginInstance.extraData = { ...pluginInstance.extraData, reports: [...reports, report].slice(-MAX_REPORTS) }
-    await pluginInstance.save()
+    // Plugin storage is kept in the database with the plugin's settings
+    await context.storage.set('reports', [...reports, report].slice(-MAX_REPORTS))
 
     await sendWebhook(context, { event: 'report', ...report })
     return { message: 'Thanks, your report was sent' }
@@ -103,10 +113,10 @@ module.exports.onAction = async (context, actionName, target, data) => {
 }
 
 /**
- * Called when an admin saves the plugin config. Return { error } to reject it.
+ * Called when an admin saves the plugin settings while the plugin is running. Return { error } to reject them.
  *
- * @param {Object} context
- * @param {Object} config validated config values
+ * @param {Object} context plugin API
+ * @param {Object} config validated settings
  */
 module.exports.onConfigSave = async (context, config) => {
   if (config.webhookUrl) {
@@ -118,5 +128,5 @@ module.exports.onConfigSave = async (context, config) => {
       return { error: 'Webhook URL must be an http(s) URL' }
     }
   }
-  context.Logger.info('[ExamplePlugin] Config updated')
+  context.log.info('Settings saved')
 }

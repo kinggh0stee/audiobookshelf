@@ -5,6 +5,7 @@ import TextareaInput from '@/components/ui/TextareaInput.vue'
 import Dropdown from '@/components/ui/Dropdown.vue'
 import TextInputWithLabel from '@/components/ui/TextInputWithLabel.vue'
 import TextInput from '@/components/ui/TextInput.vue'
+import Btn from '@/components/ui/Btn.vue'
 
 describe('<PluginsFormFields />', () => {
   const formFields = [
@@ -31,7 +32,8 @@ describe('<PluginsFormFields />', () => {
     'ui-textarea-input': TextareaInput,
     'ui-dropdown': Dropdown,
     'ui-text-input-with-label': TextInputWithLabel,
-    'ui-text-input': TextInput
+    'ui-text-input': TextInput,
+    'ui-btn': Btn
   }
 
   function mountFormFields(propsData = {}) {
@@ -84,6 +86,23 @@ describe('<PluginsFormFields />', () => {
     cy.get('button[aria-haspopup="menu"]').click()
     cy.contains('li[role="menuitem"]', 'High').click()
     lastInput().should('deep.equal', { ...value, level: 'high' })
+  })
+
+  it('keeps a saved password unless a new one is typed or it is cleared', () => {
+    mountFormFields({ value: { ...value, secret: '' }, secretsSet: ['secret'] })
+
+    cy.get('input[type="password"]').should('have.value', '').and('have.attr', 'placeholder', 'Saved. Leave empty to keep it.')
+    cy.contains('button', 'Clear').click()
+    lastInput().should('deep.equal', { ...value, secret: null })
+  })
+
+  it('shows that a saved password will be removed', () => {
+    mountFormFields({ value: { ...value, secret: null }, secretsSet: ['secret'] })
+
+    cy.get('input[type="password"]').should('have.value', '').and('have.attr', 'placeholder', 'Removed when you save')
+    cy.contains('button', 'Clear').should('not.exist')
+    cy.get('input[type="password"]').type('new')
+    lastInput().should('deep.equal', { ...value, secret: 'new' })
   })
 
   it('disables every control when disabled', () => {
