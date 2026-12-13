@@ -28,6 +28,7 @@ const behavior = (hook) => (global.__pluginTestBehavior?.[name] || {})[hook]
 module.exports.init = async (context) => {
   record('init', [context])
   if (behavior('init') === 'throw') throw new Error('init exploded')
+  if (behavior('init') === 'hang') return new Promise(() => {})
 }
 module.exports.onAction = async (context, actionName, target, data) => {
   record('onAction', [context, actionName, target, data])
@@ -204,6 +205,149 @@ describe('PluginManager', () => {
       expect(broken.error).to.equal('init failed: init exploded')
       expect(PluginManager.getLoadedPlugin(PLUGIN_ID)).to.be.null
       expect(PluginManager.getLoadedPlugin(PLUGIN_ID_2)).to.not.be.null
+    })
+
+    it('should mark a plugin as failed when its init does not finish in time and keep loading others', async () => {
+      global.__pluginTestBehavior = { hanging: { init: 'hang' } }
+      await writePlugin('hanging', exampleManifest({ name: 'hanging' }))
+      await writePlugin('working', exampleManifest({ id: PLUGIN_ID_2, name: 'working' }))
+      await PluginManager.init({ pluginsPath, enabled: true, initTimeoutMs: 50 })
+
+      const hanging = PluginManager.plugins.find((p) => p.dirname === 'hanging')
+      expect(hanging.error).to.equal('init failed: timed out after 0.05 seconds')
+      expect(PluginManager.getLoadedPlugin(PLUGIN_ID)).to.be.null
+      expect(PluginManager.getLoadedPlugin(PLUGIN_ID_2)).to.not.be.null
+    })
+  })
+
+  describe('plugins written for the #3745 draft', () => {
+    // Conventions from the draft: the manifest has localization keys and releases, onAction and onConfigSave
+    // return true or { error }, and onConfigSave saves the config itself
+    const DRAFT_STYLE_INDEX = `
+module.exports.init = async (context) => {
+  if (!context.pluginInstance.config) {
+    context.pluginInstance.config = { requestAddress: '', enable: false }
+    await context.pluginInstance.save()
+  }
+}
+module.exports.onAction = async (context, actionName, target, data) => {
+  return true
+}
+module.exports.onConfigSave = async (context, config) => {
+  if (!config.requestAddress || typeof config.requestAddress !== 'string') {
+    return { error: 'Invalid request address' }
+  }
+  context.pluginInstance.config = { requestAddress: config.requestAddress, enable: config.enable }
+  await context.pluginInstance.save()
+  return true
+}
+`
+    const draftStyleManifest = {
+      id: PLUGIN_ID,
+      name: 'Example',
+      version: '1.0.0',
+      owner: 'someone',
+      description: 'This is an example plugin',
+      descriptionKey: 'ExamplePluginDescription',
+      extensions: [{ target: 'item.detail.actions', name: 'itemActionExample', label: 'Item Example Action', labelKey: 'ItemExampleAction' }],
+      config: {
+        description: 'How to configure the plugin',
+        descriptionKey: 'ExamplePluginConfigurationDescription',
+        formFields: [
+          { name: 'requestAddress', label: 'Request Address', labelKey: 'LabelRequestAddress', type: 'text' },
+          { name: 'enable', label: 'Enable', labelKey: 'LabelEnable', type: 'checkbox' }
+        ]
+      },
+      localization: { de: { ExamplePluginDescription: 'Dies ist ein Beispiel-Plugin' } },
+      releases: [{ version: '1.0.0', changelog: 'Initial release', timestamp: '2022-01-01T00:00:00Z', downloadUrl: '' }]
+    }
+
+    it('should load, run actions and save config', async () => {
+      await writePlugin('Example', draftStyleManifest, DRAFT_STYLE_INDEX)
+      await PluginManager.init({ pluginsPath, enabled: true })
+
+      const plugin = PluginManager.getLoadedPlugin(PLUGIN_ID)
+      expect(plugin).to.not.be.null
+      expect(plugin.manifest.owner).to.equal('someone')
+
+      const extension = PluginManager.getExtension(plugin, 'itemActionExample')
+      expect(await PluginManager.runAction(plugin, extension, { user: { username: 'user', type: 'user' } }, {})).to.deep.equal({ success: true, message: null })
+
+      expect(await PluginManager.saveConfig(plugin, { requestAddress: '', enable: true })).to.deep.equal({ success: false, message: 'Invalid request address' })
+      expect(await PluginManager.saveConfig(plugin, { requestAddress: 'https://example.com', enable: true })).to.deep.equal({ success: true, message: null })
+      const record = await Database.pluginModel.findByPk(PLUGIN_ID)
+      expect(record.config).to.deep.equal({ requestAddress: 'https://example.com', enable: true })
+    })
+  })
+
+  describe('library folder overlap', () => {
+    async function addLibraryFolder(path) {
+      const library = await Database.libraryModel.create({ name: 'Books', mediaType: 'book' })
+      await Database.libraryFolderModel.create({ path, libraryId: library.id })
+    }
+
+    async function expectNoPluginsLoaded(libraryFolderPath) {
+      await PluginManager.init({ pluginsPath, enabled: true })
+
+      expect(PluginManager.plugins).to.deep.equal([])
+      expect(PluginManager.loadError).to.include(`overlaps the library folder "${libraryFolderPath}"`)
+      expect(calls('example')).to.have.length(0)
+      expect(await Database.pluginModel.count()).to.equal(0)
+    }
+
+    it('should not load plugins when the plugins folder is inside a library folder', async () => {
+      await writePlugin('example', exampleManifest())
+      const libraryFolderPath = Path.dirname(pluginsPath)
+      await addLibraryFolder(libraryFolderPath)
+
+      await expectNoPluginsLoaded(libraryFolderPath)
+    })
+
+    it('should not load plugins when the plugins folder is a library folder', async () => {
+      await writePlugin('example', exampleManifest())
+      await addLibraryFolder(pluginsPath)
+
+      await expectNoPluginsLoaded(pluginsPath)
+    })
+
+    it('should not load plugins when a library folder is inside the plugins folder', async () => {
+      await writePlugin('example', exampleManifest())
+      const libraryFolderPath = Path.join(pluginsPath, 'books')
+      await addLibraryFolder(libraryFolderPath)
+
+      await expectNoPluginsLoaded(libraryFolderPath)
+    })
+
+    it('should compare real paths so a symlinked library folder is caught', async () => {
+      await writePlugin('example', exampleManifest())
+      const symlinkPath = `${pluginsPath}-link`
+      await fs.symlink(pluginsPath, symlinkPath, 'dir')
+      try {
+        await addLibraryFolder(symlinkPath)
+        await expectNoPluginsLoaded(symlinkPath)
+      } finally {
+        await fs.rm(symlinkPath, { force: true })
+      }
+    })
+
+    it('should load plugins when library folders do not overlap the plugins folder', async () => {
+      await writePlugin('example', exampleManifest())
+      // Shares a name prefix with the plugins folder but is not inside it
+      await addLibraryFolder(`${pluginsPath}-books`)
+
+      await PluginManager.init({ pluginsPath, enabled: true })
+
+      expect(PluginManager.loadError).to.be.null
+      expect(PluginManager.getLoadedPlugin(PLUGIN_ID)).to.not.be.null
+    })
+
+    it('should clear the load error when plugins are loaded again', async () => {
+      await addLibraryFolder(pluginsPath)
+      await PluginManager.init({ pluginsPath, enabled: true })
+      expect(PluginManager.loadError).to.be.a('string')
+
+      await PluginManager.init({ enabled: false })
+      expect(PluginManager.loadError).to.be.null
     })
   })
 

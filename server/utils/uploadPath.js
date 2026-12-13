@@ -90,6 +90,47 @@ async function libraryItemAtPath(outputDirectory) {
   return Database.libraryItemModel.findOneExpanded(libraryItemPathWhere([filePathToPOSIX(outputDirectory)]))
 }
 
+/**
+ * Real path of `path`. When it does not exist yet, the real path of its closest existing parent
+ * with the missing names added back, so symlinks on the way are followed.
+ *
+ * @param {string} path
+ * @returns {Promise<string>}
+ */
+async function realpathOfClosestExisting(path) {
+  const missingNames = []
+  let current = Path.resolve(path)
+  while (true) {
+    try {
+      return Path.join(await fs.realpath(current), ...missingNames)
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
+      const parent = Path.dirname(current)
+      if (parent === current) return Path.resolve(path)
+      missingNames.unshift(Path.basename(current))
+      current = parent
+    }
+  }
+}
+
+/**
+ * Files in the plugins folder run as server code when plugins are enabled, so an upload must
+ * never land there, whether plugins are enabled or not. Symlinks are followed, and case is ignored
+ * because folders that do not exist yet keep the case of the upload's names, and macOS and Windows
+ * file systems ignore case. Upper then lower case, so letters like "ſ" that only uppercase to ASCII match too.
+ *
+ * @param {string} outputDirectory
+ * @returns {Promise<boolean>}
+ */
+async function isInPluginsFolder(outputDirectory) {
+  if (!global.MetadataPath) return false
+  const PluginManager = require('../managers/PluginManager')
+  const foldCase = (path) => path.toUpperCase().toLowerCase()
+  const pluginsRealPath = await realpathOfClosestExisting(PluginManager.getDefaultPluginsPath())
+  const outputRealPath = await realpathOfClosestExisting(outputDirectory)
+  return isSameOrSubPath(foldCase(pluginsRealPath), foldCase(outputRealPath))
+}
+
 class UploadError extends Error {
   /**
    * A code makes the response JSON `{ code, error, ...details }`. Without one, the response stays the plain message.
@@ -147,6 +188,10 @@ async function lookupUploadDirectory(folderPath, outputDirectory) {
 async function assertUploadDestination(folderPath, outputDirectory, filenames, user = null, overwrite = false) {
   // The library folder itself is not a valid item directory, even when every name sanitized away.
   if (!isStrictSubPath(folderPath, outputDirectory)) {
+    throw new UploadError(400, UPLOAD_INVALID_PATH_MESSAGE)
+  }
+  if (await isInPluginsFolder(outputDirectory)) {
+    Logger.warn(`[uploadPath] Refused an upload into the plugins folder: "${outputDirectory}"`)
     throw new UploadError(400, UPLOAD_INVALID_PATH_MESSAGE)
   }
 

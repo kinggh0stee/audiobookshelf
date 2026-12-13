@@ -3,6 +3,8 @@
 Plugins add features to Audiobookshelf that do not belong in the core server. This implements the design proposed in [discussion #3744](https://github.com/advplyr/audiobookshelf/discussions/3744). The plugin API is experimental and will change.
 
 > **Security:** plugins run inside the server process with full access to the database, the file system and the network. A broken plugin can stop the server. Only install plugins you trust.
+>
+> Users with upload permission can write files in library folders. The server refuses uploads whose real destination, after following symlinks, is inside the plugins folder, even when plugins are off. It also loads no plugins when the plugins folder is inside a library folder or contains one. Keep the metadata folder outside your library folders.
 
 ## Enabling plugins
 
@@ -37,11 +39,11 @@ example-plugin/
   "id": "4f0e7e0c-5b52-4c38-9a5f-2b8a1f0d6c11",
   "name": "Example Plugin",
   "version": "1.0.0",
-  "author": "you",
+  "owner": "you",
   "description": "What the plugin does",
   "repositoryUrl": "https://github.com/you/abs-example-plugin",
   "documentationUrl": "https://github.com/you/abs-example-plugin#readme",
-  "requiredServerVersion": ">=2.39.0",
+  "requiredServerVersion": ">=2.40.0",
   "config": {
     "description": "Shown above the settings form",
     "formFields": []
@@ -55,7 +57,7 @@ example-plugin/
 | `id`                    | yes      | A UUID that identifies the plugin. Generate it once and never change it.                  |
 | `name`                  | yes      | Display name                                                                              |
 | `version`               | yes      | [semver](https://semver.org) version, e.g. `1.0.0`                                        |
-| `author`                | no       |                                                                                           |
+| `owner`                 | no       | Who made the plugin                                                                       |
 | `description`           | no       |                                                                                           |
 | `repositoryUrl`         | no       | http(s) URL, linked from the plugin settings page                                         |
 | `documentationUrl`      | no       | http(s) URL, linked from the plugin settings page                                         |
@@ -81,18 +83,21 @@ Used by `config.formFields` and by extension prompts (`prompt.formFields`).
 }
 ```
 
-| Key           | Required | Description                                                                       |
-| ------------- | -------- | --------------------------------------------------------------------------------- |
-| `name`        | yes      | Key of the value. Starts with a letter; letters, numbers, `_` and `-`.            |
-| `type`        | yes      | `text`, `textarea`, `password`, `number`, `checkbox` or `select`                  |
-| `label`       | yes      |                                                                                   |
-| `description` | no       |                                                                                   |
-| `placeholder` | no       |                                                                                   |
-| `required`    | no       | Defaults to `false`. A required checkbox must be checked.                         |
-| `default`     | no       | Must match the type (string, number, boolean, or a select option value)           |
-| `options`     | select   | Array of `{ "value": "...", "label": "..." }`, or strings used as value and label |
+| Key           | Required | Description                                                                                      |
+| ------------- | -------- | ------------------------------------------------------------------------------------------------ |
+| `name`        | yes      | Key of the value. Starts with a letter; letters, numbers, `_` and `-`.                           |
+| `type`        | yes      | `text`, `textarea`, `password`, `number`, `checkbox` or `select`                                 |
+| `label`       | yes      |                                                                                                  |
+| `description` | no       |                                                                                                  |
+| `placeholder` | no       |                                                                                                  |
+| `required`    | no       | Defaults to `false`. A required checkbox must be checked.                                        |
+| `default`     | no       | Must match the type (string, number, boolean, or a select option value)                          |
+| `options`     | select   | Array of `{ "value": "...", "label": "..." }`, or strings used as value and label                |
+| `maxLength`   | no       | `text`, `textarea` and `password` only. Longest value accepted, up to 100000. Defaults to 10000. |
 
-The server validates submitted values against the form fields before calling the plugin: unknown keys are dropped, numbers are converted, and empty optional values become `""` (text types), `null` (number and select) or `false` (checkbox).
+`password` fields hide the value while it is typed. The value is stored as plain text and the API returns it to admins, as it does the SMTP password in the email settings.
+
+The server validates submitted values against the form fields before calling the plugin: unknown keys are dropped, numbers are converted, values longer than `maxLength` are rejected, and empty optional values become `""` (text types), `null` (number and select) or `false` (checkbox).
 
 Default config values are saved when the plugin is first loaded, and defaults for fields added in a new plugin version are filled in on the next start.
 
@@ -113,13 +118,13 @@ Extensions add actions to the web client.
 }
 ```
 
-| Key                      | Required | Description                                                                                               |
-| ------------------------ | -------- | --------------------------------------------------------------------------------------------------------- |
-| `name`                   | yes      | Passed to `onAction` as `actionName`. Unique within the plugin.                                           |
-| `target`                 | yes      | Where the extension is shown, see below                                                                   |
-| `label`                  | yes      | Text in the UI                                                                                            |
-| `prompt`                 | no       | Show a modal before running the action, with a `message` to confirm and/or `formFields` to fill in        |
-| `restrictToAccountTypes` | no       | Only these account types see and can run the action: `root`, `admin`, `user`, `guest`. Default: everyone. |
+| Key                      | Required | Description                                                                                                                                           |
+| ------------------------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                   | yes      | Passed to `onAction` as `actionName`. Unique within the plugin.                                                                                       |
+| `target`                 | yes      | Where the extension is shown, see below                                                                                                               |
+| `label`                  | yes      | Text in the UI                                                                                                                                        |
+| `prompt`                 | no       | Show a modal before running the action, with a `message` to confirm and/or `formFields` to fill in                                                    |
+| `restrictToAccountTypes` | no       | Only these account types see and can run the action: `root`, `admin`, `user`, `guest`. Default: everyone. `admin` does not include `root`: list both. |
 
 Targets:
 
@@ -148,7 +153,7 @@ module.exports.onConfigSave = async (context, config) => {
 
 | Hook           | Arguments                           | Notes                                                                                                                                                               |
 | -------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `init`         | `context`                           | Awaited during server start, so keep it short. If it throws, the plugin is marked as failed.                                                                        |
+| `init`         | `context`                           | Awaited during server start, so keep it short. If it throws or takes longer than 30 seconds, the plugin is marked as failed. No socket clients are connected yet.   |
 | `onAction`     | `context, actionName, target, data` | `data` holds the validated prompt values. Return `{ message }` to show a message, or `{ error }` to fail.                                                           |
 | `onConfigSave` | `context, config`                   | `config` holds the validated settings. The server stores them after the hook returns, unless it returns `{ error }`. Stored keys that are not form fields are kept. |
 
@@ -177,12 +182,12 @@ If a hook throws, the error is logged, the request fails with a generic message 
 
 All routes return `404` when plugins are not enabled.
 
-| Route                          | Access | Description                                                                                        |
-| ------------------------------ | ------ | -------------------------------------------------------------------------------------------------- |
-| `GET /api/plugins`             | admin  | Every plugin folder found, with load errors, manifests and config                                  |
-| `GET /api/plugins/:id`         | admin  | One loaded plugin                                                                                  |
-| `POST /api/plugins/:id/config` | admin  | Body `{ "config": { ... } }`. Validates, calls `onConfigSave`, stores the config.                  |
-| `POST /api/plugins/:id/action` | users  | Body `{ "extension": "name", "entityId": "<library item id>", "data": { ... } }`. Runs `onAction`. |
+| Route                          | Access | Description                                                                                                  |
+| ------------------------------ | ------ | ------------------------------------------------------------------------------------------------------------ |
+| `GET /api/plugins`             | admin  | Every plugin folder found, with load errors, manifests and config, and `loadError` if no plugins were loaded |
+| `GET /api/plugins/:id`         | admin  | One loaded plugin                                                                                            |
+| `POST /api/plugins/:id/config` | admin  | Body `{ "config": { ... } }`. Validates, calls `onConfigSave`, stores the config.                            |
+| `POST /api/plugins/:id/action` | users  | Body `{ "extension": "name", "entityId": "<library item id>", "data": { ... } }`. Runs `onAction`.           |
 
 When plugins are enabled, the login and `POST /api/authorize` responses include `plugins`: each loaded plugin's `id`, `name`, `version` and the `extensions` the user can use. Plugin config is never sent to non-admin users.
 
