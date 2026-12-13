@@ -45,6 +45,9 @@
 
           <ui-icon-btn v-if="userCanUpdate" icon="edit" borderless @click="clickEdit" />
           <ui-icon-btn v-if="userCanDelete" icon="close" :aria-label="$strings.HeaderRemoveEpisode" borderless @click="removeClick" />
+          <div v-if="pluginExtensionMenuItems.length" @click.stop>
+            <ui-context-menu-dropdown :items="pluginExtensionMenuItems" class="mx-1" @action="pluginExtensionAction" />
+          </div>
         </div>
       </div>
       <div v-if="isHovering || isSelected || isSelectionMode" class="hidden md:block w-12 min-w-12" />
@@ -86,6 +89,13 @@ export default {
   computed: {
     store() {
       return this.$store || this.$nuxt.$store
+    },
+    pluginExtensions() {
+      if (!this.store.getters['getPluginsEnabled']) return []
+      return this.store.getters['getPluginExtensions']('episode.actions')
+    },
+    pluginExtensionMenuItems() {
+      return this.pluginExtensions.map((pluginExtension, index) => ({ text: pluginExtension.extension.label, action: 'plugin', data: index }))
     },
     axios() {
       return this.$axios || this.$nuxt.$axios
@@ -149,6 +159,13 @@ export default {
     }
   },
   methods: {
+    pluginExtensionAction({ action, data }) {
+      const pluginExtension = action === 'plugin' ? this.pluginExtensions[data] : null
+      if (!pluginExtension) return
+      // The layout runs the action, or shows its prompt first
+      const eventBus = this.$eventBus || this.$nuxt.$eventBus
+      eventBus.$emit('plugin-extension-click', { pluginExtension, entityId: this.episodeId })
+    },
     setSelectionMode(isSelectionMode) {
       this.isSelectionMode = isSelectionMode
       if (!this.isSelectionMode) this.isSelected = false

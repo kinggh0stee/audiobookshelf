@@ -1633,7 +1633,8 @@ class PluginManager {
     if (!localization || typeof language !== 'string') return {}
     const code = language.toLowerCase()
     const baseCode = code.split('-')[0]
-    return { ...(baseCode !== code ? localization[baseCode] || {} : {}), ...(localization[code] || {}) }
+    const stringsFor = (languageCode) => (Object.prototype.hasOwnProperty.call(localization, languageCode) ? localization[languageCode] : {})
+    return { ...(baseCode !== code ? stringsFor(baseCode) : {}), ...stringsFor(code) }
   }
 
   /**
