@@ -4,6 +4,7 @@ const BookFinder = require('../finders/BookFinder')
 const PodcastFinder = require('../finders/PodcastFinder')
 const AuthorFinder = require('../finders/AuthorFinder')
 const Database = require('../Database')
+const PluginManager = require('../managers/PluginManager')
 const { isValidASIN, getQueryParamAsString, ValidationError, NotFoundError } = require('../utils')
 
 // Provider name mappings for display purposes
@@ -224,11 +225,13 @@ class SearchController {
     const customPodcastProviders = customProviders.filter((p) => p.mediaType === 'podcast')
 
     const bookProviders = BookFinder.providers.filter((p) => p !== 'audiobookcovers')
+    // Metadata providers of running plugins
+    const pluginBookProviders = PluginManager.enabled ? PluginManager.getMetadataProviders('book') : []
 
     // Build minimized payload with custom providers merged in
     const providers = {
-      books: [...bookProviders.map((p) => SearchController.formatProvider(p)), ...SearchController.mapCustomProviders(customBookProviders)],
-      booksCovers: [SearchController.formatProvider('best'), ...BookFinder.providers.map((p) => SearchController.formatProvider(p)), ...SearchController.mapCustomProviders(customBookProviders), SearchController.formatProvider('all')],
+      books: [...bookProviders.map((p) => SearchController.formatProvider(p)), ...SearchController.mapCustomProviders(customBookProviders), ...pluginBookProviders],
+      booksCovers: [SearchController.formatProvider('best'), ...BookFinder.providers.map((p) => SearchController.formatProvider(p)), ...SearchController.mapCustomProviders(customBookProviders), ...pluginBookProviders, SearchController.formatProvider('all')],
       podcasts: [SearchController.formatProvider('itunes'), ...SearchController.mapCustomProviders(customPodcastProviders)]
     }
 
