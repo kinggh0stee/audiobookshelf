@@ -85,15 +85,20 @@ describe('PluginController', () => {
     plugin = {
       dirname: 'example',
       path: '/plugins/example',
+      isDev: false,
       manifest,
       module: { init: () => {}, onAction, onConfigSave },
-      instance: await Database.pluginModel.create({ id: PLUGIN_ID, name: 'example', version: '1.0.0', config: null }),
-      error: null
+      instance: await Database.pluginModel.create({ id: PLUGIN_ID, name: 'example', version: '1.0.0', config: null, isEnabled: true, approvedHash: 'a'.repeat(64) }),
+      hash: 'a'.repeat(64),
+      status: 'running',
+      error: null,
+      subscriptions: [],
+      runId: 1
     }
     PluginManager.enabled = true
     PluginManager.pluginsPath = '/plugins'
     PluginManager.loadError = null
-    PluginManager.plugins = [plugin, { dirname: 'broken', path: '/plugins/broken', manifest: null, module: null, instance: null, error: 'manifest.json not found' }]
+    PluginManager.plugins = [plugin, { dirname: 'broken', path: '/plugins/broken', isDev: false, manifest: null, module: null, instance: null, hash: null, status: 'failed', error: 'manifest.json not found', subscriptions: [], runId: 0 }]
   })
 
   afterEach(async () => {
@@ -124,7 +129,7 @@ describe('PluginController', () => {
       expect(next.called).to.be.false
     })
 
-    it('should set req.plugin for loaded plugins and 404 otherwise', async () => {
+    it('should set req.plugin for plugins with a manifest and 404 otherwise', async () => {
       const req = { user: adminUser, params: { id: PLUGIN_ID } }
       const next = sinon.spy()
       await PluginController.adminMiddleware(req, makeRes(), next)
@@ -134,6 +139,59 @@ describe('PluginController', () => {
       const res = makeRes()
       await PluginController.adminMiddleware({ user: adminUser, params: { id: 'broken' } }, res, sinon.spy())
       expect(res.statusCode).to.equal(404)
+    })
+  })
+
+  describe('rootMiddleware', () => {
+    it('should only let the root user through', async () => {
+      let res = makeRes()
+      let next = sinon.spy()
+      PluginController.rootMiddleware({ user: adminUser, path: '/plugins/install' }, res, next)
+      expect(res.statusCode).to.equal(403)
+      expect(next.called).to.be.false
+
+      const rootUser = await Database.userModel.create({ username: 'root', pash: 'hash', type: 'root', isActive: true, permissions: Database.userModel.getDefaultPermissionsForUserType('root'), bookmarks: [], extraData: {} })
+      res = makeRes()
+      next = sinon.spy()
+      PluginController.rootMiddleware({ user: rootUser, path: '/plugins/install' }, res, next)
+      expect(next.calledOnce).to.be.true
+    })
+  })
+
+  describe('getExtensions', () => {
+    it('should return the extensions the user can use', async () => {
+      const res = makeRes()
+      await PluginController.getExtensions({ user }, res)
+      expect(res.body.plugins).to.have.length(1)
+      expect(res.body.plugins[0].extensions.map((e) => e.name)).to.deep.equal(['report'])
+    })
+  })
+
+  describe('lifecycle routes', () => {
+    it('should send plugin errors with their status and hide other errors', async () => {
+      sinon.stub(PluginManager, 'enablePlugin').rejects(new PluginManager.PluginError(409, 'The plugin files changed'))
+      let res = makeRes()
+      await PluginController.enable({ user: adminUser, params: { id: PLUGIN_ID }, body: {} }, res)
+      expect(res.statusCode).to.equal(409)
+      expect(res.body).to.equal('The plugin files changed')
+
+      sinon.stub(PluginManager, 'disablePlugin').rejects(new Error('EACCES: /secret/path'))
+      res = makeRes()
+      await PluginController.disable({ user: adminUser, params: { id: PLUGIN_ID } }, res)
+      expect(res.statusCode).to.equal(500)
+      expect(res.body).to.equal('Failed to disable plugin')
+    })
+
+    it('should pass the approved hash to enablePlugin and deleteData to uninstallPlugin', async () => {
+      const enable = sinon.stub(PluginManager, 'enablePlugin').resolves(plugin)
+      await PluginController.enable({ user: adminUser, params: { id: PLUGIN_ID }, body: { hash: 'abc' } }, makeRes())
+      expect(enable.calledWith(PLUGIN_ID, { hash: 'abc' })).to.be.true
+
+      const uninstall = sinon.stub(PluginManager, 'uninstallPlugin').resolves()
+      await PluginController.uninstall({ user: adminUser, params: { id: PLUGIN_ID }, query: { deleteData: '1' } }, makeRes())
+      await PluginController.uninstall({ user: adminUser, params: { id: PLUGIN_ID }, query: {} }, makeRes())
+      expect(uninstall.firstCall.args).to.deep.equal([PLUGIN_ID, { deleteData: true }])
+      expect(uninstall.secondCall.args).to.deep.equal([PLUGIN_ID, { deleteData: false }])
     })
   })
 
@@ -174,6 +232,14 @@ describe('PluginController', () => {
       expect(res.statusCode).to.equal(200)
       expect(res.body.plugin.config).to.deep.equal({ address: 'https://example.com' })
       expect(onConfigSave.calledOnce).to.be.true
+    })
+
+    it('should 504 when the plugin does not answer in time', async () => {
+      sinon.stub(PluginManager, 'hookTimeoutMs').value(20)
+      onConfigSave.returns(new Promise(() => {}))
+      const res = makeRes()
+      await PluginController.updateConfig({ user: adminUser, plugin, body: { config: { address: 'https://example.com' } } }, res)
+      expect(res.statusCode).to.equal(504)
     })
   })
 

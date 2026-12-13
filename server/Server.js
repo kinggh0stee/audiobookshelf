@@ -556,6 +556,7 @@ class Server {
     Logger.info('=== Stopping Server ===')
     Watcher.close()
     Logger.info('[Server] Watcher Closed')
+    await PluginManager.shutdown()
     await SocketAuthority.close()
     Logger.info('[Server] Closing HTTP Server')
     await new Promise((resolve) => this.server.close(resolve))

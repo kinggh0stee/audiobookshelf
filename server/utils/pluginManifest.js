@@ -22,6 +22,11 @@ const DEFAULT_TEXT_MAX_LENGTH = 10000
 const TEXT_MAX_LENGTH_LIMIT = 100000
 const EXTENSION_TARGETS = ['item.detail.actions']
 const ACCOUNT_TYPES = ['root', 'admin', 'user', 'guest']
+/**
+ * Plugin API versions this server can run. A manifest without "apiVersion" is version 0,
+ * the API from discussion #3744, where hooks get server internals.
+ */
+const SUPPORTED_API_VERSIONS = [0, 1]
 
 /**
  * @typedef PluginFormFieldOption
@@ -63,6 +68,7 @@ const ACCOUNT_TYPES = ['root', 'admin', 'user', 'guest']
  * @property {string|null} repositoryUrl
  * @property {string|null} documentationUrl
  * @property {string|null} requiredServerVersion
+ * @property {number} apiVersion 0 when the manifest has none
  * @property {PluginConfigDefinition|null} config
  * @property {PluginExtension[]} extensions
  */
@@ -342,6 +348,15 @@ function validatePluginManifest(manifest) {
     }
   }
 
+  let apiVersion = 0
+  if (manifest.apiVersion !== undefined && manifest.apiVersion !== null) {
+    if (!SUPPORTED_API_VERSIONS.includes(manifest.apiVersion)) {
+      errors.push(`"apiVersion" ${JSON.stringify(manifest.apiVersion)} is not supported by this server, which supports ${SUPPORTED_API_VERSIONS.join(', ')}`)
+    } else {
+      apiVersion = manifest.apiVersion
+    }
+  }
+
   /** @type {PluginConfigDefinition|null} */
   let config = null
   if (manifest.config !== undefined && manifest.config !== null) {
@@ -364,6 +379,7 @@ function validatePluginManifest(manifest) {
     repositoryUrl: optionalUrl(manifest.repositoryUrl, 'repositoryUrl', errors),
     documentationUrl: optionalUrl(manifest.documentationUrl, 'documentationUrl', errors),
     requiredServerVersion,
+    apiVersion,
     config,
     extensions: validateExtensions(manifest.extensions, errors)
   }
@@ -393,11 +409,16 @@ function getDefaultFormValues(formFields) {
  * Validate values submitted for a list of form fields.
  * Unknown keys are dropped and values are coerced to the field type where unambiguous.
  *
+ * With `storedValues` (saving plugin config), password fields are write-only: a missing or empty
+ * value keeps the stored password and `null` clears it.
+ *
  * @param {PluginFormField[]} formFields
  * @param {*} input
+ * @param {Object} [options]
+ * @param {Object<string, *>} [options.storedValues] the config saved before
  * @returns {{ values: Object<string, *>, errors: string[] }}
  */
-function validateFormValues(formFields, input) {
+function validateFormValues(formFields, input, { storedValues = null } = {}) {
   /** @type {string[]} */
   const errors = []
   /** @type {Object<string, *>} */
@@ -409,6 +430,10 @@ function validateFormValues(formFields, input) {
 
   for (const field of formFields || []) {
     let value = Object.prototype.hasOwnProperty.call(source, field.name) ? source[field.name] : undefined
+    if (field.type === 'password' && storedValues && (value === undefined || value === '')) {
+      const storedValue = isPlainObject(storedValues) ? storedValues[field.name] : undefined
+      if (typeof storedValue === 'string' && storedValue) value = storedValue
+    }
     const isEmpty = value === undefined || value === null || value === ''
 
     if (field.type === 'checkbox') {
@@ -468,13 +493,34 @@ function validateFormValues(formFields, input) {
   return { values, errors }
 }
 
+/**
+ * Config without the values of password fields, which the API never returns
+ *
+ * @param {PluginFormField[]} formFields
+ * @param {Object<string, *>|null} config
+ * @returns {{ config: Object<string, *>|null, secretsSet: string[] }} secretsSet: password fields that have a value
+ */
+function redactSecrets(formFields, config) {
+  if (!isPlainObject(config)) return { config: config ?? null, secretsSet: [] }
+  const redacted = { ...config }
+  const secretsSet = []
+  for (const field of formFields || []) {
+    if (field.type !== 'password' || !(field.name in redacted)) continue
+    if (typeof redacted[field.name] === 'string' && redacted[field.name]) secretsSet.push(field.name)
+    delete redacted[field.name]
+  }
+  return { config: redacted, secretsSet }
+}
+
 module.exports = {
   FORM_FIELD_TYPES,
   DEFAULT_TEXT_MAX_LENGTH,
   TEXT_MAX_LENGTH_LIMIT,
   EXTENSION_TARGETS,
   ACCOUNT_TYPES,
+  SUPPORTED_API_VERSIONS,
   validatePluginManifest,
   validateFormValues,
-  getDefaultFormValues
+  getDefaultFormValues,
+  redactSecrets
 }

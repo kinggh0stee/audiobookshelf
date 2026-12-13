@@ -4,6 +4,15 @@ const Database = require('./Database')
 const TokenManager = require('./auth/TokenManager')
 const CoverSearchManager = require('./managers/CoverSearchManager')
 const { LogLevel } = require('./utils/constants')
+const ServerEvents = require('./ServerEvents')
+
+/** Socket events about library items that are also server events for plugins */
+const LIBRARY_ITEM_SERVER_EVENTS = {
+  item_added: 'libraryItem.added',
+  item_updated: 'libraryItem.updated',
+  items_added: 'libraryItem.added',
+  items_updated: 'libraryItem.updated'
+}
 
 /**
  * @typedef SocketClient
@@ -118,6 +127,9 @@ class SocketAuthority {
         this.clients[socketId].socket.emit(evt, libraryItem.toOldJSONExpanded())
       }
     }
+    if (LIBRARY_ITEM_SERVER_EVENTS[evt]) {
+      ServerEvents.emit(LIBRARY_ITEM_SERVER_EVENTS[evt], () => ({ libraryItem: libraryItem.toOldJSONExpanded() }))
+    }
   }
 
   /**
@@ -137,6 +149,11 @@ class SocketAuthority {
             libraryItemsAccessibleToUser.map((li) => li.toOldJSONExpanded())
           )
         }
+      }
+    }
+    if (LIBRARY_ITEM_SERVER_EVENTS[evt]) {
+      for (const libraryItem of libraryItems) {
+        ServerEvents.emit(LIBRARY_ITEM_SERVER_EVENTS[evt], () => ({ libraryItem: libraryItem.toOldJSONExpanded() }))
       }
     }
   }
