@@ -12,6 +12,8 @@ class ApiCacheManager {
   highChurnModels = new Set(['session', 'mediaProgress', 'playbackSession', 'device'])
   modelsInvalidatingPersonalized = new Set(['mediaProgress'])
   modelsInvalidatingMe = new Set(['session', 'mediaProgress', 'playbackSession', 'device'])
+  /** Models that are never part of a cached response. Plugins can save their record often. */
+  modelsNotCached = new Set(['plugin'])
 
   constructor(cache = new LRUCache(this.defaultCacheOptions), ttlOptions = this.defaultTtlOptions) {
     this.cache = cache
@@ -79,6 +81,7 @@ class ApiCacheManager {
 
   clear(model, hook) {
     const modelName = this.getModelName(model)
+    if (this.modelsNotCached.has(modelName)) return
     if (this.highChurnModels.has(modelName)) {
       this.clearUserProgressSlices(modelName, hook)
       return
