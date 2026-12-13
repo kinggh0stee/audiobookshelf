@@ -1,42 +1,55 @@
 const Path = require('path')
-const { setImmediate } = require('timers')
 const semver = require('semver')
-
 const fs = require('../libs/fsExtra')
 const Logger = require('../Logger')
 const Database = require('../Database')
 const SocketAuthority = require('../SocketAuthority')
 const ServerEvents = require('../ServerEvents')
-const TaskManager = require('./TaskManager')
-const ShareManager = require('./ShareManager')
-const RssFeedManager = require('./RssFeedManager')
 const { version: serverVersion } = require('../../package.json')
 const { isSameOrSubPath } = require('../utils/fileUtils')
-const { validatePluginManifest, validateFormValues, getDefaultFormValues, redactSecrets } = require('../utils/pluginManifest')
+const { validatePluginManifest, getDefaultFormValues, redactSecrets } = require('../utils/pluginManifest')
 const { hashPluginFolder, clearRequireCache } = require('../utils/pluginFiles')
-const { createPluginApiV1 } = require('../utils/pluginApi')
+const { PluginError } = require('../utils/pluginError')
+const { INSTALL_TEMP_PREFIX, BACKUP_TEMP_PREFIX, DOWNLOAD_TEMP_PREFIX, isPlainObject, formatDuration, withTimeout } = require('./pluginManager/shared')
 
 /** A plugin init that takes longer than this is marked as failed so the server can start */
 const DEFAULT_INIT_TIMEOUT_MS = 30000
-/** onAction and onConfigSave fail after this long, so requests do not hang */
+/** Hooks run for a request (onAction, onConfigSave, onRequest, onPanel...) fail after this long, so requests do not hang */
 const DEFAULT_HOOK_TIMEOUT_MS = 30000
 /** Stopping a plugin goes on after this long even if its shutdown hook has not finished */
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10000
+/** A scheduled job that takes longer than this is recorded as failed */
+const DEFAULT_JOB_TIMEOUT_MS = 60 * 60 * 1000
 
-/** Prefix of temporary folders in the plugins folder. Folders starting with "." are not loaded as plugins. */
-const INSTALL_TEMP_PREFIX = '.install-'
-const BACKUP_TEMP_PREFIX = '.backup-'
-const DOWNLOAD_TEMP_PREFIX = '.download-'
-
+/** Hooks a plugin can export, other than init */
+const OPTIONAL_HOOKS = ['shutdown', 'onAction', 'onConfigSave', 'onPanel', 'onJob', 'onRequest', 'onMetadataSearch', 'onUserConfigSave']
 /**
  * @typedef {import('../utils/pluginManifest').PluginManifest} PluginManifest
  * @typedef {import('../utils/pluginManifest').PluginExtension} PluginExtension
+ *
+ * @typedef {import('../utils/pluginManifest').PluginJob} PluginJob
+ * @typedef {import('../utils/pluginManifest').PluginRoute} PluginRoute
+ * @typedef {import('../models/Plugin').PluginJobState} PluginJobState
  *
  * @typedef PluginModule
  * @property {(context: PluginContext) => Promise<void>|void} init Called when the plugin starts
  * @property {(context: PluginContext) => Promise<void>|void} [shutdown] Called when the plugin stops: disabled, reloaded, updated, uninstalled or on server shutdown
  * @property {(context: PluginActionContext, actionName: string, target: string, data: Object<string, *>) => Promise<PluginHookReturn|void>|PluginHookReturn|void} [onAction]
  * @property {(context: PluginContext, config: Object<string, *>) => Promise<PluginHookReturn|void>|PluginHookReturn|void} [onConfigSave]
+ * @property {(context: PluginContext, extensionName: string, target: string) => Promise<Object|null>|Object|null} [onPanel] Content of an item page panel
+ * @property {(context: PluginContext, jobName: string) => Promise<PluginHookReturn|void>|PluginHookReturn|void} [onJob] Runs a scheduled job
+ * @property {(context: PluginContext, request: PluginRouteRequest) => Promise<{ status?: number, body?: * }|void>|{ status?: number, body?: * }|void} [onRequest] Handles an API route of the plugin
+ * @property {(context: PluginContext, providerName: string, query: { title: string, author: string|null, isbn: string|null, asin: string|null, mediaType: 'book' }) => Promise<Object[]>|Object[]} [onMetadataSearch]
+ * @property {(context: PluginContext, config: Object<string, *>) => Promise<PluginHookReturn|void>|PluginHookReturn|void} [onUserConfigSave] Called before a user's settings for the plugin are saved
+ *
+ * @typedef PluginRouteRequest
+ * @property {string} method
+ * @property {string} path the requested path after /api/plugins/{id}/routes, e.g. "/items/abc"
+ * @property {string} route the matching route path in the manifest, e.g. "/items/:itemId"
+ * @property {Object<string, string>} params
+ * @property {Object<string, *>} query
+ * @property {*} body
+ * @property {Object<string, string>} headers request headers without credentials (authorization, cookie)
  *
  * @typedef PluginHookReturn
  * @property {string} [message] Shown to the user on success
@@ -76,7 +89,9 @@ const DOWNLOAD_TEMP_PREFIX = '.download-'
  * @property {string|null} error Why the plugin is not running
  * @property {(() => void)[]} subscriptions Unsubscribe functions of the plugin's server event handlers
  * @property {number} runId Changes every time the plugin starts or stops, so handlers from an earlier run stop
- * @property {Promise<void>} [storageQueue]
+ * @property {import('../libs/nodeCron/scheduled-task')[]} jobTasks Scheduled tasks of the plugin's jobs, while it runs
+ * @property {Map<string, PluginJobState>} runningJobs Jobs that are running, by name
+ * @property {Set<AbortController>} hookControllers Abort the signals of hooks that are running when the plugin stops
  *
  * @typedef PluginHookResult
  * @property {boolean} success
@@ -85,44 +100,11 @@ const DOWNLOAD_TEMP_PREFIX = '.download-'
  * @property {boolean} [timedOut]
  */
 
-const isPlainObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value)
-
 /**
  * @param {string} path
  * @returns {Promise<string>} the real path, or the resolved path when it does not exist
  */
 const realpathOrResolve = (path) => fs.realpath(path).catch(() => Path.resolve(path))
-
-class TimeoutError extends Error {}
-
-/** An error with an HTTP status, for errors the API returns to the client */
-class PluginError extends Error {
-  /**
-   * @param {number} status
-   * @param {string} message
-   */
-  constructor(status, message) {
-    super(message)
-    this.status = status
-  }
-}
-
-/**
- * Reject with a TimeoutError if `promise` has not settled after `ms`
- *
- * @template T
- * @param {Promise<T>} promise
- * @param {number} ms
- * @param {string} message
- * @returns {Promise<T>}
- */
-function withTimeout(promise, ms, message) {
-  let timer = null
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new TimeoutError(message)), ms)
-  })
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
-}
 
 class PluginManager {
   constructor() {
@@ -141,8 +123,11 @@ class PluginManager {
     this.initTimeoutMs = DEFAULT_INIT_TIMEOUT_MS
     this.hookTimeoutMs = DEFAULT_HOOK_TIMEOUT_MS
     this.shutdownTimeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS
+    this.jobTimeoutMs = DEFAULT_JOB_TIMEOUT_MS
     /** Starting, stopping, installing and removing plugins happen one at a time */
     this.lifecycleQueue = Promise.resolve()
+    /** @type {Map<string, Promise<void>>} Writes to each plugin storage and each user's plugin data happen one at a time */
+    this.storageQueues = new Map()
   }
 
   get PluginError() {
@@ -203,10 +188,11 @@ class PluginManager {
    * @param {string|null} [options.devPluginsPath] Defaults to env DEV_PLUGINS_PATH
    * @param {boolean} [options.enabled] Defaults to env ALLOW_PLUGINS=1
    * @param {number} [options.initTimeoutMs] How long each plugin init can take
-   * @param {number} [options.hookTimeoutMs] How long onAction and onConfigSave can take
+   * @param {number} [options.hookTimeoutMs] How long hooks run for a request can take
    * @param {number} [options.shutdownTimeoutMs] How long each plugin shutdown can take
+   * @param {number} [options.jobTimeoutMs] How long each scheduled job run can take
    */
-  init({ podcastManager = null, pluginsPath = null, devPluginsPath, enabled = process.env.ALLOW_PLUGINS === '1', initTimeoutMs = DEFAULT_INIT_TIMEOUT_MS, hookTimeoutMs = DEFAULT_HOOK_TIMEOUT_MS, shutdownTimeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS } = {}) {
+  init({ podcastManager = null, pluginsPath = null, devPluginsPath, enabled = process.env.ALLOW_PLUGINS === '1', initTimeoutMs = DEFAULT_INIT_TIMEOUT_MS, hookTimeoutMs = DEFAULT_HOOK_TIMEOUT_MS, shutdownTimeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS, jobTimeoutMs = DEFAULT_JOB_TIMEOUT_MS } = {}) {
     return this.runExclusive(async () => {
       await this.stopAll()
       this.enabled = !!enabled
@@ -215,6 +201,7 @@ class PluginManager {
       this.initTimeoutMs = initTimeoutMs
       this.hookTimeoutMs = hookTimeoutMs
       this.shutdownTimeoutMs = shutdownTimeoutMs
+      this.jobTimeoutMs = jobTimeoutMs
       if (!this.enabled) {
         Logger.debug('[PluginManager] Plugins are not enabled (set ALLOW_PLUGINS=1 to enable)')
         return
@@ -393,7 +380,10 @@ class PluginManager {
       status: 'failed',
       error: null,
       subscriptions: [],
-      runId: 0
+      runId: 0,
+      jobTasks: [],
+      runningJobs: new Map(),
+      hookControllers: new Set()
     }
 
     try {
@@ -495,14 +485,13 @@ class PluginManager {
       if (typeof pluginModule?.init !== 'function') {
         throw new Error('index.js must export an "init" function')
       }
-      for (const hook of ['shutdown', 'onAction', 'onConfigSave']) {
+      for (const hook of OPTIONAL_HOOKS) {
         if (pluginModule[hook] !== undefined && typeof pluginModule[hook] !== 'function') {
           throw new Error(`"${hook}" exported by index.js must be a function`)
         }
       }
-      if (manifest.extensions.length && typeof pluginModule.onAction !== 'function') {
-        throw new Error('index.js must export an "onAction" function when the manifest has extensions')
-      }
+      const missingHook = this.getMissingHook(manifest, pluginModule)
+      if (missingHook) throw new Error(missingHook)
       plugin.module = pluginModule
     } catch (error) {
       plugin.status = 'failed'
@@ -515,8 +504,9 @@ class PluginManager {
     plugin.status = 'starting'
     try {
       const initPromise = Promise.resolve().then(() => plugin.module.init(this.getContext(plugin)))
-      await withTimeout(initPromise, this.initTimeoutMs, `timed out after ${this.initTimeoutMs / 1000} seconds`)
+      await withTimeout(initPromise, this.initTimeoutMs, `timed out after ${formatDuration(this.initTimeoutMs)}`)
       plugin.status = 'running'
+      this.scheduleJobs(plugin)
       Logger.info(`[PluginManager] Started plugin "${manifest.name}" v${manifest.version}${plugin.isDev ? ' (development)' : ''}`)
     } catch (error) {
       plugin.status = 'failed'
@@ -533,10 +523,12 @@ class PluginManager {
    * @param {PluginEntry} plugin
    */
   async stop(plugin) {
+    // No new job runs while the plugin shuts down
+    this.stopJobs(plugin)
     if (plugin.status === 'running' && typeof plugin.module?.shutdown === 'function') {
       try {
         const shutdownPromise = Promise.resolve().then(() => plugin.module.shutdown(this.getContext(plugin)))
-        await withTimeout(shutdownPromise, this.shutdownTimeoutMs, `timed out after ${this.shutdownTimeoutMs / 1000} seconds`)
+        await withTimeout(shutdownPromise, this.shutdownTimeoutMs, `timed out after ${formatDuration(this.shutdownTimeoutMs)}`)
       } catch (error) {
         Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" shutdown failed`, error)
       }
@@ -550,7 +542,11 @@ class PluginManager {
   /** @param {PluginEntry} plugin */
   async cleanUp(plugin) {
     plugin.runId++
+    this.stopJobs(plugin)
     for (const unsubscribe of plugin.subscriptions.splice(0)) unsubscribe()
+    // Hooks that are still running can stop their work
+    for (const controller of plugin.hookControllers) controller.abort(new Error('The plugin stopped'))
+    plugin.hookControllers.clear()
     plugin.module = null
     clearRequireCache(await this.getFolderPaths(plugin))
   }
@@ -711,188 +707,9 @@ class PluginManager {
     })
   }
 
-  /** @returns {Promise<string>} path of a new empty temporary folder in the plugins folder */
-  async createTempFolder() {
-    const tempPath = Path.join(this.pluginsPath, `${INSTALL_TEMP_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`)
-    await fs.ensureDir(tempPath)
-    return tempPath
-  }
-
-  /** @returns {string} path for a temporary download in the plugins folder */
-  getTempDownloadPath() {
-    return Path.join(this.pluginsPath, `${DOWNLOAD_TEMP_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`)
-  }
-
-  /**
-   * Install or update a plugin from a folder with its files, approve it and start it.
-   * An update that fails to start is rolled back to the previous version.
-   *
-   * @param {string} folderPath folder with manifest.json and index.js, in the plugins folder (see createTempFolder). It is moved.
-   * @param {Object} options
-   * @param {import('../models/Plugin').PluginSource|null} options.source
-   * @param {(existing: PluginEntry|null) => void} [options.checkExisting] throws to refuse replacing the installed plugin
-   * @returns {Promise<{ plugin: PluginEntry, message: string|null }>}
-   * @throws {PluginError}
-   */
-  installPluginFromFolder(folderPath, { source = null, checkExisting = null } = {}) {
-    return this.runExclusive(async () => {
-      let manifest = null
-      try {
-        manifest = await this.readManifest(folderPath)
-        if (!(await fs.pathExists(Path.join(folderPath, 'index.js')))) throw new Error('index.js not found')
-      } catch (error) {
-        throw new PluginError(400, error.message)
-      }
-      const incompatibility = this.getIncompatibility(manifest)
-      if (incompatibility) throw new PluginError(400, incompatibility)
-
-      const existing = this.plugins.find((p) => p.manifest?.id === manifest.id) || null
-      if (existing?.isDev) {
-        throw new PluginError(400, `A plugin with id "${manifest.id}" is in the development plugins folder`)
-      }
-      if (checkExisting) checkExisting(existing)
-
-      let targetPath = Path.join(this.pluginsPath, manifest.id)
-      if (existing) {
-        targetPath = existing.path
-        if ((await fs.lstat(targetPath)).isSymbolicLink()) {
-          throw new PluginError(400, `The folder of the installed plugin, "${existing.dirname}", is a symlink. Update the plugin where the symlink points to.`)
-        }
-      } else if (await fs.pathExists(targetPath)) {
-        throw new PluginError(409, `The plugins folder already has a folder named "${manifest.id}"`)
-      }
-
-      const previousRecord = await Database.pluginModel.findByPk(manifest.id)
-      const previousValues = previousRecord ? { isEnabled: previousRecord.isEnabled, approvedHash: previousRecord.approvedHash, source: previousRecord.source, name: previousRecord.name, version: previousRecord.version } : null
-      const wasRunning = existing?.status === 'running'
-
-      let backupPath = null
-      if (existing) {
-        await this.stop(existing)
-        this.plugins = this.plugins.filter((p) => p !== existing)
-        backupPath = Path.join(this.pluginsPath, `${BACKUP_TEMP_PREFIX}${existing.dirname}-${Date.now()}`)
-        await fs.move(existing.path, backupPath)
-      }
-
-      const restorePrevious = async () => {
-        await fs.remove(targetPath)
-        if (backupPath) await fs.move(backupPath, targetPath)
-        const record = await Database.pluginModel.findByPk(manifest.id)
-        if (record && previousValues) {
-          record.set(previousValues)
-          await record.save()
-        } else if (record) {
-          await record.destroy()
-        }
-        if (existing) {
-          const restored = await this.discover({ basePath: Path.dirname(targetPath), dirname: Path.basename(targetPath), isDev: false })
-          this.plugins.push(restored)
-          if (wasRunning && this.canStart(restored)) await this.start(restored)
-        }
-      }
-
-      try {
-        await fs.move(folderPath, targetPath)
-      } catch (error) {
-        Logger.error(`[PluginManager] Failed to move plugin "${manifest.name}" into the plugins folder`, error)
-        await restorePrevious()
-        throw new PluginError(500, `Failed to move the plugin into the plugins folder: ${error.message}`)
-      }
-
-      const plugin = await this.discover({ basePath: Path.dirname(targetPath), dirname: Path.basename(targetPath), isDev: false })
-      if (plugin.status !== 'failed') {
-        await this.saveRecord(plugin, { isEnabled: true, approvedHash: plugin.hash, source })
-        plugin.status = 'disabled'
-        await this.start(plugin)
-      }
-
-      if (plugin.status !== 'running' && existing) {
-        const error = plugin.error
-        await this.cleanUp(plugin)
-        await restorePrevious()
-        this.notifyPluginsChanged()
-        throw new PluginError(400, `Version ${manifest.version} of "${manifest.name}" failed to start, so the installed version was put back. ${error}`)
-      }
-
-      this.plugins.push(plugin)
-      if (backupPath) {
-        await fs.remove(backupPath).catch((error) => Logger.error(`[PluginManager] Failed to remove "${backupPath}"`, error))
-      }
-      Logger.info(`[PluginManager] ${existing ? 'Updated' : 'Installed'} plugin "${manifest.name}" v${manifest.version}${source ? ` from "${source.repositoryName}"` : ''}`)
-      this.notifyPluginsChanged()
-
-      return {
-        plugin,
-        message: plugin.status === 'running' ? null : `The plugin was installed but failed to start: ${plugin.error}`
-      }
-    })
-  }
-
   /** Tell clients that plugins changed, so they load the plugin extensions again */
   notifyPluginsChanged() {
     SocketAuthority.emitter('plugins_updated', null)
-  }
-
-  /**
-   * Subscribe a plugin to a server event. Handlers run after the event, each with its own copy of the payload.
-   * Errors in handlers are logged.
-   *
-   * @param {PluginEntry} plugin
-   * @param {string} name
-   * @param {(payload: Object) => any} handler
-   * @returns {() => void} unsubscribe
-   */
-  subscribe(plugin, name, handler) {
-    if (!ServerEvents.isKnownEvent(name)) {
-      throw new Error(`Unknown server event "${name}". Events: ${ServerEvents.eventNames.join(', ')}`)
-    }
-    if (typeof handler !== 'function') throw new Error('Event handler must be a function')
-    if (plugin.status !== 'starting' && plugin.status !== 'running') {
-      throw new Error('A plugin can only subscribe to events while it is running')
-    }
-
-    const runId = plugin.runId
-    const unsubscribeEvent = ServerEvents.on(name, (payload) => {
-      setImmediate(() => {
-        if (plugin.runId !== runId || plugin.status !== 'running') return
-        Promise.resolve()
-          .then(() => handler(structuredClone(payload)))
-          .catch((error) => Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" handler for "${name}" failed`, error))
-      })
-    })
-    const unsubscribe = () => {
-      unsubscribeEvent()
-      plugin.subscriptions = plugin.subscriptions.filter((fn) => fn !== unsubscribe)
-    }
-    plugin.subscriptions.push(unsubscribe)
-    return unsubscribe
-  }
-
-  /**
-   * Context passed to every plugin hook.
-   * Plugins with "apiVersion": 1 get the stable plugin API, others get server internals.
-   *
-   * @param {PluginEntry} plugin
-   * @param {Object} [extra] Hook specific properties
-   * @returns {PluginContext}
-   */
-  getContext(plugin, extra = {}) {
-    if (plugin.manifest.apiVersion >= 1) {
-      return createPluginApiV1(this, plugin, extra)
-    }
-    return {
-      Logger,
-      Database,
-      SocketAuthority,
-      TaskManager,
-      ShareManager,
-      RssFeedManager,
-      PodcastManager: this.podcastManager,
-      pluginInstance: plugin.instance,
-      manifest: plugin.manifest,
-      pluginPath: plugin.path,
-      ...extra
-    }
   }
 
   /**
@@ -912,117 +729,6 @@ class PluginManager {
   getLoadedPlugin(id) {
     const plugin = this.getPlugin(id)
     return plugin && this.isLoaded(plugin) ? plugin : null
-  }
-
-  /**
-   * @param {PluginEntry} plugin
-   * @param {string} name
-   * @returns {PluginExtension|null}
-   */
-  getExtension(plugin, name) {
-    return plugin.manifest.extensions.find((ext) => ext.name === name) || null
-  }
-
-  /**
-   * @param {import('../models/User')} user
-   * @param {PluginExtension} extension
-   * @returns {boolean}
-   */
-  checkUserCanUseExtension(user, extension) {
-    if (!extension.restrictToAccountTypes) return true
-    return extension.restrictToAccountTypes.includes(user.type)
-  }
-
-  /**
-   * Call a plugin hook, isolating errors thrown by the plugin
-   *
-   * @param {PluginEntry} plugin
-   * @param {'onAction'|'onConfigSave'} hookName
-   * @param {any[]} args
-   * @returns {Promise<PluginHookResult>}
-   */
-  async callHook(plugin, hookName, args) {
-    try {
-      const hookPromise = Promise.resolve().then(() => plugin.module[hookName](...args))
-      const result = await withTimeout(hookPromise, this.hookTimeoutMs, `${hookName} timed out after ${this.hookTimeoutMs / 1000} seconds`)
-      if (isPlainObject(result) && result.error) {
-        return { success: false, message: String(result.error) }
-      }
-      return {
-        success: true,
-        message: isPlainObject(result) && typeof result.message === 'string' ? result.message : null
-      }
-    } catch (error) {
-      if (error instanceof TimeoutError) {
-        Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" ${error.message}`)
-        return { success: false, message: null, threw: true, timedOut: true }
-      }
-      Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" ${hookName} threw an error`, error)
-      return { success: false, message: null, threw: true, timedOut: false }
-    }
-  }
-
-  /**
-   * Run a plugin extension action. Caller is responsible for checking the user can use the extension.
-   *
-   * @param {PluginEntry} plugin
-   * @param {PluginExtension} extension
-   * @param {PluginActionContextProps} actionContext
-   * @param {*} formData Values from the extension prompt
-   * @returns {Promise<PluginHookResult & { errors?: string[] }>}
-   */
-  async runAction(plugin, extension, actionContext, formData) {
-    const { values, errors } = validateFormValues(extension.prompt?.formFields || [], formData)
-    if (errors.length) {
-      return { success: false, message: null, errors }
-    }
-
-    Logger.info(`[PluginManager] User "${actionContext.user.username}" running action "${extension.name}" of plugin "${plugin.manifest.name}"`)
-    let hookContext = actionContext
-    if (plugin.manifest.apiVersion >= 1) {
-      // The stable API passes plain JSON, not database models
-      hookContext = {
-        user: { id: actionContext.user.id, username: actionContext.user.username, type: actionContext.user.type },
-        libraryItem: actionContext.libraryItem ? actionContext.libraryItem.toOldJSONExpanded() : null
-      }
-    }
-    return this.callHook(plugin, 'onAction', [this.getContext(plugin, hookContext), extension.name, extension.target, values])
-  }
-
-  /**
-   * Validate and save plugin config. A running plugin's onConfigSave hook can reject the config by returning { error }.
-   * Keys in the stored config that are not config form fields are kept.
-   * Password fields left empty keep their saved value; null clears them.
-   *
-   * @param {PluginEntry} plugin
-   * @param {*} configInput
-   * @returns {Promise<PluginHookResult & { errors?: string[] }>}
-   */
-  async saveConfig(plugin, configInput) {
-    const formFields = plugin.manifest.config?.formFields || []
-    if (!formFields.length) {
-      return { success: false, message: null, errors: ['Plugin has no config'] }
-    }
-    if (!plugin.instance) {
-      return { success: false, message: null, errors: ['Enable the plugin before changing its settings'] }
-    }
-
-    const currentConfig = isPlainObject(plugin.instance.config) ? plugin.instance.config : {}
-    const { values, errors } = validateFormValues(formFields, configInput, { storedValues: currentConfig })
-    if (errors.length) {
-      return { success: false, message: null, errors }
-    }
-
-    let hookResult = { success: true, message: null }
-    if (plugin.status === 'running' && typeof plugin.module.onConfigSave === 'function') {
-      hookResult = await this.callHook(plugin, 'onConfigSave', [this.getContext(plugin), values])
-      if (!hookResult.success) return hookResult
-    }
-
-    plugin.instance.config = { ...currentConfig, ...values }
-    await plugin.instance.save()
-    Logger.info(`[PluginManager] Saved config for plugin "${plugin.manifest.name}"`)
-    return hookResult
   }
 
   /**
@@ -1055,32 +761,60 @@ class PluginManager {
       source: instance?.source || null,
       manifest,
       config,
-      secretsSet
+      secretsSet,
+      jobs: manifest ? manifest.jobs.map((job) => this.getJobJSON(plugin, job)) : [],
+      metadataProviders: manifest && this.isLoaded(plugin) ? manifest.metadataProviders.map((provider) => ({ ...provider, id: this.getMetadataProviderSlug(plugin, provider) })) : []
     }
   }
 
   /**
-   * Extensions the user can use, grouped by plugin. Sent to clients on login/authorize.
+   * @param {Object<string, Object<string, string>>|null} localization
+   * @param {string|null} language language code of the client, e.g. "de" or "pt-br"
+   * @returns {Object<string, string>} the plugin's strings in the language, falling back to the language without region
+   */
+  getStrings(localization, language) {
+    if (!localization || typeof language !== 'string') return {}
+    const code = language.toLowerCase()
+    const baseCode = code.split('-')[0]
+    const stringsFor = (languageCode) => (Object.prototype.hasOwnProperty.call(localization, languageCode) ? localization[languageCode] : {})
+    return { ...(baseCode !== code ? stringsFor(baseCode) : {}), ...stringsFor(code) }
+  }
+
+  /**
+   * Running plugins with extensions the user can use or settings for users. Sent to clients on login/authorize.
    * Plugin config is never included.
    *
    * @param {import('../models/User')} user
+   * @param {Object} [options]
+   * @param {string|null} [options.language] language code of the client, to include the plugin's translated strings
    */
-  getPluginsForUser(user) {
+  getPluginsForUser(user, { language = null } = {}) {
     return this.loadedPlugins
       .map((plugin) => ({
         id: plugin.manifest.id,
         name: plugin.manifest.name,
         version: plugin.manifest.version,
+        strings: this.getStrings(plugin.manifest.localization, language),
+        hasUserConfig: !!plugin.manifest.userConfig,
         extensions: plugin.manifest.extensions
           .filter((ext) => this.checkUserCanUseExtension(user, ext))
           .map((ext) => ({
             name: ext.name,
             target: ext.target,
             label: ext.label,
+            labelKey: ext.labelKey,
             prompt: ext.prompt
           }))
       }))
-      .filter((plugin) => plugin.extensions.length)
+      .filter((plugin) => plugin.extensions.length || plugin.hasUserConfig)
   }
 }
+
+// The methods in ./pluginManager are part of PluginManager, split by topic
+for (const part of [require('./pluginManager/process'), require('./pluginManager/install'), require('./pluginManager/hooks'), require('./pluginManager/settings'), require('./pluginManager/jobs'), require('./pluginManager/routes')]) {
+  for (const name of Object.getOwnPropertyNames(part.prototype)) {
+    if (name !== 'constructor') Object.defineProperty(PluginManager.prototype, name, Object.getOwnPropertyDescriptor(part.prototype, name))
+  }
+}
+
 module.exports = new PluginManager()

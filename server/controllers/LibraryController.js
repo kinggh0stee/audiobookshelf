@@ -19,6 +19,7 @@ const Scanner = require('../scanner/Scanner')
 const Database = require('../Database')
 const Watcher = require('../Watcher')
 const RssFeedManager = require('../managers/RssFeedManager')
+const PluginManager = require('../managers/PluginManager')
 
 const libraryFilters = require('../utils/queries/libraryFilters')
 const libraryItemsPodcastFilters = require('../utils/queries/libraryItemsPodcastFilters')
@@ -126,6 +127,10 @@ class LibraryController {
         Logger.error(`[LibraryController] Custom metadata provider "${newLibraryPayload.provider}" does not exist`)
         return res.status(400).send('Invalid request. Custom metadata provider does not exist')
       }
+    }
+    if (PluginManager.isMetadataProviderSlug(newLibraryPayload.provider) && !PluginManager.getMetadataProvider(newLibraryPayload.provider)) {
+      Logger.error(`[LibraryController] Plugin metadata provider "${newLibraryPayload.provider}" is not available`)
+      return res.status(400).send('Invalid request. Plugin metadata provider is not available')
     }
 
     // Validate folder paths exist or can be created & resolve rel paths
@@ -285,6 +290,11 @@ class LibraryController {
         Logger.error(`[LibraryController] Custom metadata provider "${req.body.provider}" does not exist`)
         return res.status(400).send('Custom metadata provider does not exist')
       }
+    }
+    // A plugin metadata provider must be available, unless it is the library's provider already
+    if (PluginManager.isMetadataProviderSlug(req.body.provider) && req.body.provider !== req.library.provider && !PluginManager.getMetadataProvider(req.body.provider)) {
+      Logger.error(`[LibraryController] Plugin metadata provider "${req.body.provider}" is not available`)
+      return res.status(400).send('Plugin metadata provider is not available')
     }
 
     // Validate settings

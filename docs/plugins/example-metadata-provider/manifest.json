@@ -1,0 +1,24 @@
+{
+  "id": "0c1b9f3e-8a51-4d6f-b3a7-6e2f8d4c9a10",
+  "name": "Example Metadata Provider",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "owner": "audiobookshelf",
+  "description": "An example of a plugin metadata provider: adds a book provider that searches the Open Library API, in Match and in cover search. Audiobookshelf already has a built-in Open Library provider, so this one is only useful as a starting point for your own.",
+  "requiredServerVersion": ">=2.38.0",
+  "config": {
+    "formFields": [
+      {
+        "name": "searchUrl",
+        "type": "text",
+        "label": "Search URL",
+        "description": "The Open Library search API, or a server with the same API",
+        "default": "https://openlibrary.org/search.json",
+        "required": true,
+        "pattern": "https?://.+"
+      },
+      { "name": "maxResults", "type": "number", "label": "Results per search", "default": 10, "min": 1, "max": 50 }
+    ]
+  },
+  "metadataProviders": [{ "name": "openLibrary", "label": "Open Library (example plugin)" }]
+}

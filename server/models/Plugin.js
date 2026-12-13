@@ -13,10 +13,21 @@ const { DataTypes, Model } = require('sequelize')
  */
 
 /**
+ * @typedef PluginJobState The last run of a scheduled job
+ * @property {number} startedAt
+ * @property {number|null} finishedAt
+ * @property {number|null} durationMs
+ * @property {'schedule'|'manual'} trigger
+ * @property {boolean|null} success null while it runs
+ * @property {string|null} message from the plugin, or why the run failed
+ */
+
+/**
  * One record per plugin, keyed by the `id` in its manifest.json.
  * Stores the plugin's config (edited by admins on the plugin config page),
- * `extraData` (the plugin's own storage), whether it is enabled, and the hash
- * of the plugin files the root user approved.
+ * `extraData` (the plugin's own storage), whether it is enabled, the hash
+ * of the plugin files the root user approved, and the last run of each scheduled job.
+ * Settings and storage for each user are in the pluginUserData table.
  *
  * The record is kept when the plugin folder is removed so that re-installing
  * the plugin keeps its config.
@@ -41,6 +52,8 @@ class Plugin extends Model {
     this.approvedHash
     /** @type {PluginSource|null} */
     this.source
+    /** @type {Object<string, PluginJobState>|null} keyed by job name */
+    this.jobState
     /** @type {Date} */
     this.createdAt
     /** @type {Date} */
@@ -90,7 +103,8 @@ class Plugin extends Model {
           defaultValue: false
         },
         approvedHash: DataTypes.STRING,
-        source: DataTypes.JSON
+        source: DataTypes.JSON,
+        jobState: DataTypes.JSON
       },
       {
         sequelize,
