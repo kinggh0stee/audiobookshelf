@@ -133,6 +133,7 @@ All options are optional:
 | `FFProbePath`       | Path to an existing `ffprobe` binary                                                       | `ffprobe` 5.1, downloaded on first run            |
 | `NunicodePath`      | Path to an existing nunicode SQLite extension                                              | `libnusqlite3` 1.2, downloaded on first run       |
 | `SkipBinariesCheck` | Skip finding and downloading the binaries. `FFmpegPath` and `FFProbePath` must then be set | `false`                                           |
+| `AllowPlugins`      | Turn on the experimental plugin system, like `ALLOW_PLUGINS=1` (see `docs/plugins`)        | `false`                                           |
 
 You are now ready to install the server packages and fetch the web client:
 

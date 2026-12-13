@@ -83,14 +83,22 @@ class Auth {
    * @returns {Promise<Object>} jsonPayload
    */
   async getUserLoginResponsePayload(user) {
+    // Required here to avoid a circular dependency (PluginManager -> Database -> Auth)
+    const PluginManager = require('./managers/PluginManager')
+
     const libraryIds = await Database.libraryModel.getAllLibraryIds()
-    return {
+    const payload = {
       user: user.toOldJSONForBrowser(),
       userDefaultLibraryId: user.getDefaultLibraryId(libraryIds),
       serverSettings: Database.serverSettings.toJSONForBrowser(),
       ereaderDevices: Database.emailSettings.getEReaderDevices(user),
       Source: global.Source
     }
+    // Only included when plugins are enabled (env ALLOW_PLUGINS=1)
+    if (PluginManager.enabled) {
+      payload.plugins = PluginManager.getPluginsForUser(user)
+    }
+    return payload
   }
 
   // #region Passport strategies
