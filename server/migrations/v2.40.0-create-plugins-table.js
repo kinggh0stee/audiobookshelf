@@ -31,6 +31,7 @@ function getPluginColumns(DataTypes) {
     },
     approvedHash: DataTypes.STRING,
     source: DataTypes.JSON,
+    jobState: DataTypes.JSON,
     createdAt: {
       type: DataTypes.DATE,
       allowNull: false
@@ -43,8 +44,51 @@ function getPluginColumns(DataTypes) {
 }
 
 /**
- * This upward migration creates the plugins table.
- * If the table exists (created by a development version of the plugin system), missing columns are added.
+ * @param {typeof import('sequelize').DataTypes} DataTypes
+ */
+function getPluginUserDataColumns(DataTypes) {
+  return {
+    id: {
+      type: DataTypes.UUID,
+      defaultValue: DataTypes.UUIDV4,
+      primaryKey: true
+    },
+    config: DataTypes.JSON,
+    storage: DataTypes.JSON,
+    createdAt: {
+      type: DataTypes.DATE,
+      allowNull: false
+    },
+    updatedAt: {
+      type: DataTypes.DATE,
+      allowNull: false
+    },
+    pluginId: {
+      type: DataTypes.UUID,
+      references: {
+        model: {
+          tableName: 'plugins'
+        },
+        key: 'id'
+      },
+      onDelete: 'CASCADE'
+    },
+    userId: {
+      type: DataTypes.UUID,
+      references: {
+        model: {
+          tableName: 'users'
+        },
+        key: 'id'
+      },
+      onDelete: 'CASCADE'
+    }
+  }
+}
+
+/**
+ * This upward migration creates the plugins table and the pluginUserData table (settings and storage of plugins for each user).
+ * If the plugins table exists (created by a development version of the plugin system), missing columns are added.
  *
  * @param {MigrationOptions} options - an object containing the migration context.
  * @returns {Promise<void>} - A promise that resolves when the migration is complete.
@@ -68,11 +112,20 @@ async function up({ context: { queryInterface, logger } }) {
     logger.info(`${loggerPrefix} created table "plugins"`)
   }
 
+  if (await queryInterface.tableExists('pluginUserData')) {
+    logger.info(`${loggerPrefix} table "pluginUserData" already exists`)
+  } else {
+    logger.info(`${loggerPrefix} creating table "pluginUserData"`)
+    await queryInterface.createTable('pluginUserData', getPluginUserDataColumns(DataTypes))
+    await queryInterface.addIndex('pluginUserData', ['pluginId', 'userId'], { name: 'plugin_user_data_plugin_id_user_id', unique: true })
+    logger.info(`${loggerPrefix} created table "pluginUserData"`)
+  }
+
   logger.info(`${loggerPrefix} UPGRADE END: ${migrationName}`)
 }
 
 /**
- * This downward migration drops the plugins table.
+ * This downward migration drops the pluginUserData and plugins tables.
  *
  * @param {MigrationOptions} options - an object containing the migration context.
  * @returns {Promise<void>} - A promise that resolves when the migration is complete.
@@ -80,6 +133,10 @@ async function up({ context: { queryInterface, logger } }) {
 async function down({ context: { queryInterface, logger } }) {
   logger.info(`${loggerPrefix} DOWNGRADE BEGIN: ${migrationName}`)
 
+  if (await queryInterface.tableExists('pluginUserData')) {
+    logger.info(`${loggerPrefix} dropping table "pluginUserData"`)
+    await queryInterface.dropTable('pluginUserData')
+  }
   if (await queryInterface.tableExists('plugins')) {
     logger.info(`${loggerPrefix} dropping table "plugins"`)
     await queryInterface.dropTable('plugins')
