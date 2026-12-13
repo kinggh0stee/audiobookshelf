@@ -11,9 +11,14 @@ const { symlinkFolder } = require('../symlinkTestUtils')
 const Database = require('../../../server/Database')
 const Logger = require('../../../server/Logger')
 const ServerEvents = require('../../../server/ServerEvents')
+const SocketAuthority = require('../../../server/SocketAuthority')
+const cron = require('../../../server/libs/nodeCron')
 const PluginManager = require('../../../server/managers/PluginManager')
 const { hashPluginFolder } = require('../../../server/utils/pluginFiles')
 const { STORAGE_MAX_LENGTH } = require('../../../server/utils/pluginApi')
+
+// AbortSignal is a Node global that the lint config does not list
+const AbortSignalClass = new AbortController().signal.constructor
 
 const PLUGIN_ID = 'e6205690-916c-4add-9a2b-2548266996ef'
 const PLUGIN_ID_2 = '0f5c2a4e-3b1d-4c55-9a77-6a0d8f1c2b3e'
@@ -426,7 +431,7 @@ module.exports.onConfigSave = async (context, config) => {
     it('getPluginsForUser should filter extensions by account type and leave out config', () => {
       const forUser = PluginManager.getPluginsForUser(user)
       expect(forUser).to.have.length(1)
-      expect(forUser[0]).to.have.keys(['id', 'name', 'version', 'extensions'])
+      expect(forUser[0]).to.have.keys(['id', 'name', 'version', 'strings', 'hasUserConfig', 'extensions'])
       expect(forUser[0].extensions.map((e) => e.name)).to.deep.equal(['report'])
       expect(forUser[0].extensions[0]).to.not.have.property('restrictToAccountTypes')
 
@@ -1053,6 +1058,405 @@ module.exports.onConfigSave = async (context, config) => {
     })
   })
 
+  describe('plugin API 1 features', () => {
+    /**
+     * index.js for plugins with jobs, routes, panels, metadata providers and settings for users.
+     * Each hook records its call and does what global.__pluginTestBehavior[name][hook] says:
+     * "throw", "hang", a function to call, or a value to return.
+     */
+    const FEATURE_PLUGIN_INDEX = `
+const name = require('./manifest.json').name
+const record = (hook, args) => {
+  global.__pluginTestCalls = global.__pluginTestCalls || {}
+  global.__pluginTestCalls[name] = global.__pluginTestCalls[name] || []
+  global.__pluginTestCalls[name].push({ hook, args })
+}
+const run = async (hook, args) => {
+  record(hook, args)
+  const b = (global.__pluginTestBehavior?.[name] || {})[hook]
+  if (b === 'throw') throw new Error(hook + ' exploded')
+  if (b === 'hang') return new Promise(() => {})
+  if (typeof b === 'function') return b(...args)
+  return b
+}
+module.exports.init = (context) => run('init', [context])
+for (const hook of ['onAction', 'onPanel', 'onJob', 'onRequest', 'onMetadataSearch', 'onUserConfigSave']) {
+  module.exports[hook] = (...args) => run(hook, args)
+}
+`
+
+    const featureManifest = (overrides = {}) => ({
+      id: PLUGIN_ID,
+      name: 'features',
+      version: '1.0.0',
+      apiVersion: 1,
+      userConfig: {
+        formFields: [
+          { name: 'token', type: 'password', label: 'Token' },
+          { name: 'libraries', type: 'library', label: 'Libraries', multiple: true },
+          { name: 'shelf', type: 'text', label: 'Shelf', default: 'to-read' }
+        ]
+      },
+      extensions: [
+        { name: 'info', target: 'item.detail.panel', label: 'Info', labelKey: 'LabelInfo' },
+        { name: 'seriesAction', target: 'series.actions', label: 'Series action' }
+      ],
+      jobs: [{ name: 'sync', label: 'Sync', schedule: '0 3 * * *' }],
+      routes: [
+        { method: 'GET', path: '/status', access: 'user' },
+        { method: 'GET', path: '/items/latest', access: 'user' },
+        { method: 'GET', path: '/items/:itemId', access: 'user' },
+        { method: 'POST', path: '/items/:itemId/notes/:noteId', access: 'admin' }
+      ],
+      metadataProviders: [{ name: 'catalog', label: 'Local catalog' }],
+      localization: { de: { LabelInfo: 'Info (de)', LabelOther: 'Andere' }, 'de-at': { LabelInfo: 'Info (at)' } },
+      ...overrides
+    })
+
+    /** @type {import('../../../server/managers/PluginManager').PluginEntry} */
+    let plugin
+    let library
+    let otherLibrary
+    let reader
+    let admin
+
+    const createUser = (username, type, permissions = {}) => Database.userModel.create({ username, pash: 'hash', type, isActive: true, permissions: { ...Database.userModel.getDefaultPermissionsForUserType(type), ...permissions }, bookmarks: [], extraData: {} })
+    const behave = (behavior) => (global.__pluginTestBehavior.features = { ...(global.__pluginTestBehavior.features || {}), ...behavior })
+    const lastCall = (hook) => calls('features', hook).at(-1)
+
+    beforeEach(async () => {
+      library = await Database.libraryModel.create({ name: 'Books', mediaType: 'book' })
+      otherLibrary = await Database.libraryModel.create({ name: 'Private', mediaType: 'book' })
+      reader = await createUser('reader', 'user', { accessAllLibraries: false, librariesAccessible: [library.id] })
+      admin = await createUser('admin', 'admin')
+      sinon.spy(SocketAuthority, 'adminEmitter')
+
+      await writePlugin('features', featureManifest(), FEATURE_PLUGIN_INDEX)
+      await PluginManager.init({ pluginsPath, enabled: true })
+      plugin = PluginManager.getLoadedPlugin(PLUGIN_ID)
+    })
+
+    describe('hooks', () => {
+      const missingHookCases = [
+        ['onPanel', { extensions: [{ name: 'info', target: 'item.detail.panel', label: 'Info' }] }, 'panel extensions'],
+        ['onAction', { extensions: [{ name: 'act', target: 'author.actions', label: 'Act' }] }, 'action extensions'],
+        ['onJob', { jobs: [{ name: 'sync', label: 'Sync', schedule: '0 3 * * *' }] }, 'jobs'],
+        ['onRequest', { routes: [{ method: 'GET', path: '/status' }] }, 'routes'],
+        ['onMetadataSearch', { metadataProviders: [{ name: 'catalog', label: 'Catalog' }] }, 'metadata providers']
+      ]
+      for (const [hook, manifestPart, what] of missingHookCases) {
+        it(`should fail a plugin with ${what} and no ${hook} hook`, async () => {
+          const id = randomPluginId()
+          await writePlugin('missing', { id, name: 'missing', version: '1.0.0', apiVersion: 1, ...manifestPart }, 'module.exports.init = () => {}')
+          await PluginManager.reloadAll()
+          expect(PluginManager.getPlugin(id).error).to.equal(`index.js must export an "${hook}" function when the manifest has ${what}`)
+        })
+      }
+
+      it('should fail a plugin that exports a hook that is not a function', async () => {
+        const id = randomPluginId()
+        await writePlugin('bad', { id, name: 'bad', version: '1.0.0', apiVersion: 1 }, 'module.exports.init = () => {}\nmodule.exports.onRequest = "nope"')
+        await PluginManager.reloadAll()
+        expect(PluginManager.getPlugin(id).error).to.equal('"onRequest" exported by index.js must be a function')
+      })
+
+      it('should abort the signal of a hook that times out', async () => {
+        PluginManager.hookTimeoutMs = 30
+        let signal = null
+        behave({ onPanel: (context) => ((signal = context.signal), new Promise(() => {})) })
+        const result = await PluginManager.getPanel(plugin, PluginManager.getExtension(plugin, 'info'), reader, { libraryItem: { id: 'li1' } })
+        expect(result).to.deep.equal({ status: 504, error: 'The plugin took too long to respond' })
+        expect(signal.aborted).to.be.true
+      })
+
+      it('should abort the signals of running hooks when the plugin stops, and stop waiting for them', async () => {
+        let signal = null
+        behave({ onPanel: (context) => ((signal = context.signal), new Promise(() => {})) })
+        const panel = PluginManager.getPanel(plugin, PluginManager.getExtension(plugin, 'info'), reader, {})
+        await flushEvents()
+        expect(signal.aborted).to.be.false
+        await PluginManager.disablePlugin(PLUGIN_ID)
+        expect(signal.aborted).to.be.true
+        expect(await panel).to.deep.equal({ status: 500, error: 'Plugin panel failed' })
+        expect(Logger.warn.calledWithMatch(/"features" stopped while onPanel was running/)).to.be.true
+      })
+    })
+
+    describe('panels', () => {
+      const getPanel = () => PluginManager.getPanel(plugin, PluginManager.getExtension(plugin, 'info'), reader, { libraryItem: { id: 'li1' } })
+
+      it('should pass the user, their settings and the item, and return the checked panel', async () => {
+        behave({ onPanel: () => ({ title: 'Ratings', rows: [{ label: 'Average', value: 4.5 }], links: [{ label: 'Open', url: 'https://example.com/book' }] }) })
+        expect(await getPanel()).to.deep.equal({ panel: { title: 'Ratings', text: null, rows: [{ label: 'Average', value: '4.5' }], links: [{ label: 'Open', url: 'https://example.com/book' }] } })
+        const [context, extensionName, target] = lastCall('onPanel').args
+        expect([extensionName, target]).to.deep.equal(['info', 'item.detail.panel'])
+        expect(context.user).to.deep.equal({ id: reader.id, username: 'reader', type: 'user' })
+        expect(context.userConfig).to.deep.equal({ shelf: 'to-read' })
+        expect(context.libraryItem).to.deep.equal({ id: 'li1' })
+      })
+
+      it('should return no panel for null and refuse invalid panels', async () => {
+        behave({ onPanel: () => null })
+        expect(await getPanel()).to.deep.equal({ panel: null })
+        behave({ onPanel: () => ({ links: [{ label: 'Bad', url: 'javascript:alert(1)' }] }) })
+        expect(await getPanel()).to.deep.equal({ status: 500, error: 'Plugin returned an invalid panel' })
+        behave({ onPanel: 'throw' })
+        expect(await getPanel()).to.deep.equal({ status: 500, error: 'Plugin panel failed' })
+      })
+    })
+
+    describe('jobs', () => {
+      const waitForJob = async () => {
+        for (let i = 0; i < 100 && plugin.runningJobs.size; i++) await new Promise((resolve) => setTimeout(resolve, 5))
+      }
+
+      it('should run a job, save its last run and tell admins', async () => {
+        behave({ onJob: () => ({ message: 'Synced 3 books' }) })
+        const state = await PluginManager.startJob(plugin, 'sync', { trigger: 'manual', user: admin })
+        expect(state).to.include({ trigger: 'manual', success: true, message: 'Synced 3 books' })
+        expect(state.durationMs).to.be.a('number')
+
+        const [context, jobName] = lastCall('onJob').args
+        expect(jobName).to.equal('sync')
+        expect(context.signal).to.be.an.instanceOf(AbortSignalClass)
+        expect(context.user).to.be.undefined
+
+        const saved = await Database.pluginModel.findByPk(PLUGIN_ID)
+        expect(saved.jobState.sync).to.deep.equal(state)
+        const job = PluginManager.toJSONForAdmin(plugin).jobs[0]
+        expect(job).to.include({ name: 'sync', schedule: '0 3 * * *', isRunning: false, runningSince: null })
+        expect(job.lastRun).to.deep.equal(state)
+
+        const events = SocketAuthority.adminEmitter.getCalls().filter((call) => call.args[0] === 'plugin_job_updated')
+        expect(events.map((call) => call.args[1].job.isRunning)).to.deep.equal([true, false])
+        expect(events[0].args[1].pluginId).to.equal(PLUGIN_ID)
+      })
+
+      it('should record failures, errors and time outs', async () => {
+        behave({ onJob: () => ({ error: 'Hardcover is down' }) })
+        expect(await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).to.include({ success: false, message: 'Hardcover is down' })
+        behave({ onJob: 'throw' })
+        expect(await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).to.include({ success: false, message: 'The job threw an error, see the server log' })
+        PluginManager.jobTimeoutMs = 30
+        behave({ onJob: 'hang' })
+        expect(await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).to.include({ success: false, message: 'Timed out after 0.03 seconds' })
+      })
+
+      it('should not run a job twice at the same time', async () => {
+        let finish = null
+        behave({ onJob: () => new Promise((resolve) => (finish = resolve)) })
+        const running = PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })
+        expect(() => PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).to.throw('The job is already running')
+        expect(PluginManager.getJobJSON(plugin, plugin.manifest.jobs[0]).isRunning).to.be.true
+
+        // A scheduled run while it runs is skipped
+        plugin.jobTasks[0].now()
+        await flushEvents()
+        expect(calls('features', 'onJob')).to.have.length(1)
+        expect(Logger.warn.calledWithMatch(/Skipped job "sync" of plugin "features": it is still running/)).to.be.true
+
+        finish()
+        await running
+        expect(() => PluginManager.startJob(plugin, 'nope', { trigger: 'manual' })).to.throw('Job not found')
+      })
+
+      it('should run on schedule while the plugin runs and stop with it', async () => {
+        expect(plugin.jobTasks).to.have.length(1)
+        const taskName = plugin.jobTasks[0].options.name
+        expect(cron.getTasks().has(taskName)).to.be.true
+
+        plugin.jobTasks[0].now()
+        await flushEvents()
+        await waitForJob()
+        expect(lastCall('onJob')).to.exist
+        expect((await Database.pluginModel.findByPk(PLUGIN_ID)).jobState.sync.trigger).to.equal('schedule')
+
+        await PluginManager.disablePlugin(PLUGIN_ID)
+        expect(cron.getTasks().has(taskName)).to.be.false
+        const stopped = PluginManager.getPlugin(PLUGIN_ID)
+        expect(() => PluginManager.startJob(stopped, 'sync', { trigger: 'manual' })).to.throw('The plugin is not running')
+        // The last run is kept
+        expect(PluginManager.toJSONForAdmin(stopped).jobs[0].lastRun.trigger).to.equal('schedule')
+      })
+    })
+
+    describe('routes', () => {
+      it('should match routes in manifest order with decoded params', () => {
+        const match = (method, path) => {
+          const found = PluginManager.matchRoute(plugin, method, path)
+          return found ? [found.route.path, found.params] : null
+        }
+        expect(match('GET', '/status')).to.deep.equal(['/status', {}])
+        expect(match('GET', '/status/')).to.deep.equal(['/status', {}])
+        expect(match('GET', '/items/latest')).to.deep.equal(['/items/latest', {}])
+        expect(match('GET', '/items/a%20b%2Fc')).to.deep.equal(['/items/:itemId', { itemId: 'a b/c' }])
+        expect(match('POST', '/items/1/notes/2')).to.deep.equal(['/items/:itemId/notes/:noteId', { itemId: '1', noteId: '2' }])
+        expect(match('POST', '/status')).to.be.null
+        expect(match('GET', '/items')).to.be.null
+        expect(match('GET', '/items//')).to.be.null
+        expect(match('GET', '/items/%E0%A4%A')).to.be.null
+        expect(match('GET', '/Status')).to.be.null
+      })
+
+      it('should check who can call a route', () => {
+        const route = (access) => ({ method: 'GET', path: '/', access })
+        expect(PluginManager.checkUserCanUseRoute(reader, route('user'))).to.be.true
+        expect(PluginManager.checkUserCanUseRoute(reader, route('admin'))).to.be.false
+        expect(PluginManager.checkUserCanUseRoute(admin, route('admin'))).to.be.true
+        expect(PluginManager.checkUserCanUseRoute(admin, route('root'))).to.be.false
+      })
+
+      it('should pass the request and user to onRequest and check the response', async () => {
+        const { route } = PluginManager.matchRoute(plugin, 'GET', '/status')
+        const request = { method: 'GET', path: '/status', route: '/status', params: {}, query: { verbose: '1' }, body: null, headers: {} }
+        behave({ onRequest: (context, req) => ({ status: 201, body: { user: context.user.username, query: req.query } }) })
+        expect(await PluginManager.handleRequest(plugin, route, reader, request)).to.deep.equal({ status: 201, json: JSON.stringify({ user: 'reader', query: { verbose: '1' } }) })
+
+        behave({ onRequest: () => undefined })
+        expect(await PluginManager.handleRequest(plugin, route, reader, request)).to.deep.equal({ status: 204, json: null })
+        behave({ onRequest: () => ({ status: 99 }) })
+        expect(await PluginManager.handleRequest(plugin, route, reader, request)).to.deep.equal({ status: 500, error: 'Plugin route returned an invalid response' })
+        behave({ onRequest: () => ({ ok: true }) })
+        expect(await PluginManager.handleRequest(plugin, route, reader, request)).to.deep.equal({ status: 500, error: 'Plugin route returned an invalid response' })
+        behave({ onRequest: 'throw' })
+        expect(await PluginManager.handleRequest(plugin, route, reader, request)).to.deep.equal({ status: 500, error: 'Plugin route failed' })
+        PluginManager.hookTimeoutMs = 30
+        behave({ onRequest: 'hang' })
+        expect(await PluginManager.handleRequest(plugin, route, reader, request)).to.deep.equal({ status: 504, error: 'The plugin took too long to respond' })
+      })
+    })
+
+    describe('metadata providers', () => {
+      const slug = `plugin-${PLUGIN_ID}-catalog`
+
+      it('should list the providers of running plugins', async () => {
+        expect(PluginManager.getMetadataProviders('book')).to.deep.equal([{ value: slug, text: 'Local catalog' }])
+        expect(PluginManager.getMetadataProviders('podcast')).to.deep.equal([])
+        expect(PluginManager.getMetadataProvider(slug).provider.name).to.equal('catalog')
+        expect(PluginManager.getMetadataProvider(`plugin-${PLUGIN_ID}-other`)).to.be.null
+        expect(PluginManager.getMetadataProvider(`plugin-${PLUGIN_ID}catalog`)).to.be.null
+        expect(PluginManager.toJSONForAdmin(plugin).metadataProviders).to.deep.equal([{ name: 'catalog', label: 'Local catalog', mediaType: 'book', id: slug }])
+
+        await PluginManager.disablePlugin(PLUGIN_ID)
+        expect(PluginManager.getMetadataProviders('book')).to.deep.equal([])
+        expect(PluginManager.isMetadataProviderSlug(slug)).to.be.true
+        expect(await PluginManager.searchMetadata(slug, { title: 'Dune' })).to.deep.equal([])
+      })
+
+      it('should search with onMetadataSearch and clean up the matches', async () => {
+        behave({ onMetadataSearch: () => [{ title: 'Dune', author: ['Frank Herbert'], publishedYear: 1965, genres: 'Sci-Fi, Classic', description: '<p>Spice</p><script>x</script>', unknown: 1 }, 'not a match', {}] })
+        const matches = await PluginManager.searchMetadata(slug, { title: 'Dune', author: 'Herbert', asin: 'B0' })
+        expect(matches).to.deep.equal([{ title: 'Dune', author: 'Frank Herbert', publishedYear: '1965', genres: ['Sci-Fi', 'Classic'], description: '<p>Spice</p>' }])
+        const [context, providerName, query] = lastCall('onMetadataSearch').args
+        expect(providerName).to.equal('catalog')
+        expect(query).to.deep.equal({ title: 'Dune', author: 'Herbert', isbn: null, asin: 'B0', mediaType: 'book' })
+        expect(context.signal).to.be.an.instanceOf(AbortSignalClass)
+
+        // Only text reaches the plugin, whatever the caller passed
+        await PluginManager.searchMetadata(slug, { title: ' Dune ', author: '', isbn: {}, asin: 5 })
+        expect(lastCall('onMetadataSearch').args[2]).to.deep.equal({ title: 'Dune', author: null, isbn: null, asin: null, mediaType: 'book' })
+
+        behave({ onMetadataSearch: 'throw' })
+        expect(await PluginManager.searchMetadata(slug, { title: 'Dune' })).to.deep.equal([])
+        behave({ onMetadataSearch: () => ({ matches: [] }) })
+        expect(await PluginManager.searchMetadata(slug, { title: 'Dune' })).to.deep.equal([])
+      })
+    })
+
+    describe('settings and storage for users', () => {
+      it("should save a user's settings, keep their password and leave out libraries they cannot access", async () => {
+        behave({ onUserConfigSave: () => ({ message: 'Connected' }) })
+        const result = await PluginManager.saveUserConfig(plugin, reader, { token: 'secret', libraries: [library.id, otherLibrary.id, 'missing'], shelf: 'reading' })
+        expect(result).to.deep.equal({ success: true, message: 'Connected' })
+        const [context, values] = lastCall('onUserConfigSave').args
+        expect(values).to.deep.equal({ token: 'secret', libraries: [library.id], shelf: 'reading' })
+        expect(context.user.username).to.equal('reader')
+        // userConfig in the hook is what was saved before
+        expect(context.userConfig).to.deep.equal({ shelf: 'to-read' })
+
+        expect(await PluginManager.saveUserConfig(plugin, reader, { token: '', libraries: [], shelf: 'done' })).to.deep.equal({ success: true, message: 'Connected' })
+        const userData = await PluginManager.getUserData(plugin, reader.id)
+        expect(userData.config).to.deep.equal({ token: 'secret', libraries: [], shelf: 'done' })
+
+        const [settings] = await PluginManager.getUserSettings(reader)
+        expect(settings).to.include({ id: PLUGIN_ID, name: 'features' })
+        expect(settings.config).to.deep.equal({ libraries: [], shelf: 'done' })
+        expect(settings.secretsSet).to.deep.equal(['token'])
+        expect(settings.userConfig.formFields).to.have.length(3)
+        // Admins have their own settings
+        expect((await PluginManager.getUserSettings(admin))[0].config).to.deep.equal({ shelf: 'to-read' })
+      })
+
+      it('should let onUserConfigSave reject settings and report invalid values', async () => {
+        behave({ onUserConfigSave: () => ({ error: 'Invalid token' }) })
+        expect(await PluginManager.saveUserConfig(plugin, reader, { token: 'bad' })).to.deep.equal({ success: false, message: 'Invalid token' })
+        expect(await PluginManager.getUserData(plugin, reader.id)).to.be.null
+        expect((await PluginManager.saveUserConfig(plugin, reader, { shelf: 5 })).errors).to.deep.equal(['"Shelf" must be a string'])
+      })
+
+      it("should give hooks the user's storage and settings, and jobs every user's", async () => {
+        await PluginManager.saveUserConfig(plugin, reader, { token: 'r-token' })
+        behave({ onPanel: async (context) => (await Promise.all([context.userStorage.set('a', 1), context.userStorage.set('b', 2)]), null) })
+        await PluginManager.getPanel(plugin, PluginManager.getExtension(plugin, 'info'), reader, {})
+        await PluginManager.getPanel(plugin, PluginManager.getExtension(plugin, 'info'), admin, {})
+
+        let users = null
+        let readerStorage = null
+        behave({
+          onJob: async (context) => {
+            users = await context.users.listWithConfig()
+            const storage = await context.users.storage(reader.id)
+            await storage.set('c', 3)
+            readerStorage = storage.getAll()
+            expect(await context.users.getConfig(admin.id)).to.deep.equal({ shelf: 'to-read' })
+            expect(await context.users.getConfig('missing')).to.be.null
+            expect(await context.users.storage('missing').catch((error) => error.message)).to.equal('User "missing" not found')
+          }
+        })
+        const state = await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })
+        expect(state.success, state.message).to.be.true
+        // The admin has storage but no saved settings. Fields left out of a save are cleared, as in the form.
+        expect(users).to.deep.equal([{ user: { id: reader.id, username: 'reader', type: 'user' }, config: { token: 'r-token', libraries: [], shelf: '' } }])
+        expect(readerStorage).to.deep.equal({ a: 1, b: 2, c: 3 })
+        expect((await PluginManager.getUserData(plugin, admin.id)).storage).to.deep.equal({ a: 1, b: 2 })
+        expect(PluginManager.storageQueues.size).to.equal(0)
+      })
+
+      it("should delete a user's data with the user and with the plugin data", async () => {
+        await PluginManager.saveUserConfig(plugin, reader, { token: 'r-token' })
+        await PluginManager.saveUserConfig(plugin, admin, { token: 'a-token' })
+        await reader.destroy()
+        expect(await Database.pluginUserDataModel.count()).to.equal(1)
+        await PluginManager.uninstallPlugin(PLUGIN_ID, { deleteData: true })
+        expect(await Database.pluginUserDataModel.count()).to.equal(0)
+      })
+    })
+
+    describe('getPluginsForUser', () => {
+      it("should include the plugin's strings for the language and whether it has settings for users", () => {
+        const [forReader] = PluginManager.getPluginsForUser(reader, { language: 'de-AT' })
+        expect(forReader.strings).to.deep.equal({ LabelInfo: 'Info (at)', LabelOther: 'Andere' })
+        expect(forReader.hasUserConfig).to.be.true
+        expect(forReader.extensions.map((ext) => [ext.name, ext.target, ext.labelKey])).to.deep.equal([
+          ['info', 'item.detail.panel', 'LabelInfo'],
+          ['seriesAction', 'series.actions', undefined]
+        ])
+        expect(PluginManager.getPluginsForUser(reader, { language: 'de' })[0].strings).to.deep.equal({ LabelInfo: 'Info (de)', LabelOther: 'Andere' })
+        expect(PluginManager.getPluginsForUser(reader, { language: 'fr' })[0].strings).to.deep.equal({})
+        expect(PluginManager.getPluginsForUser(reader)[0].strings).to.deep.equal({})
+        expect(PluginManager.getStrings({ de: { A: 'a' } }, 'constructor')).to.deep.equal({})
+        expect(PluginManager.getStrings({ de: { A: 'a' } }, 'de-toString')).to.deep.equal({ A: 'a' })
+      })
+
+      it('should include plugins that only have settings for users', async () => {
+        await writePlugin('features', featureManifest({ extensions: [] }), FEATURE_PLUGIN_INDEX)
+        await PluginManager.reloadPlugin(PLUGIN_ID)
+        await PluginManager.enablePlugin(PLUGIN_ID, { hash: PluginManager.getPlugin(PLUGIN_ID).hash })
+        expect(PluginManager.getPluginsForUser(reader).map((p) => [p.name, p.extensions.length, p.hasUserConfig])).to.deep.equal([['features', 0, true]])
+      })
+    })
+  })
+
   describe('docs example plugin', () => {
     // Tests run from the repository root
     const examplePath = Path.resolve(process.cwd(), 'docs/plugins/example-plugin')
@@ -1118,9 +1522,14 @@ module.exports.onConfigSave = async (context, config) => {
 
     it('should reject a webhook URL that is not http(s)', async () => {
       const plugin = PluginManager.getLoadedPlugin(exampleId)
-      const result = await PluginManager.saveConfig(plugin, { webhookUrl: 'ftp://example.com', notifyOnFinished: false })
-      expect(result.success).to.be.false
-      expect(result.message).to.equal('Webhook URL must be an http(s) URL')
+      // The pattern of the form field catches other protocols before the plugin is called
+      const notHttp = await PluginManager.saveConfig(plugin, { webhookUrl: 'ftp://example.com', notifyOnFinished: false })
+      expect(notHttp.success).to.be.false
+      expect(notHttp.errors).to.deep.equal(['"Webhook URL" is not in the expected format'])
+      // onConfigSave catches what matches the pattern but is not a URL
+      const notUrl = await PluginManager.saveConfig(plugin, { webhookUrl: 'http://exa mple.com', notifyOnFinished: false })
+      expect(notUrl.success).to.be.false
+      expect(notUrl.message).to.equal('Webhook URL must be a valid http(s) URL')
     })
 
     it('should send finished items to the webhook from the mediaProgress.finished event', async () => {

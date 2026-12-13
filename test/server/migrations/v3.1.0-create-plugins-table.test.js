@@ -4,6 +4,8 @@ const { Sequelize } = require('sequelize')
 
 const { up, down } = require('../../../server/migrations/v3.1.0-create-plugins-table')
 const Plugin = require('../../../server/models/Plugin')
+const PluginUserData = require('../../../server/models/PluginUserData')
+const User = require('../../../server/models/User')
 
 describe('Migration v3.1.0-create-plugins-table', () => {
   let sequelize
@@ -29,7 +31,7 @@ describe('Migration v3.1.0-create-plugins-table', () => {
 
       expect(await queryInterface.tableExists('plugins')).to.be.true
       const columns = await queryInterface.describeTable('plugins')
-      expect(Object.keys(columns)).to.have.members(['id', 'name', 'version', 'config', 'extraData', 'isEnabled', 'approvedHash', 'source', 'createdAt', 'updatedAt'])
+      expect(Object.keys(columns)).to.have.members(['id', 'name', 'version', 'config', 'extraData', 'isEnabled', 'approvedHash', 'source', 'jobState', 'createdAt', 'updatedAt'])
 
       Plugin.init(sequelize)
       expect(Object.keys(columns)).to.have.members(Object.keys(Plugin.getAttributes()))
@@ -60,7 +62,7 @@ describe('Migration v3.1.0-create-plugins-table', () => {
       await up({ context: { queryInterface, logger } })
 
       const columns = await queryInterface.describeTable('plugins')
-      expect(Object.keys(columns)).to.include.members(['isEnabled', 'approvedHash', 'source'])
+      expect(Object.keys(columns)).to.include.members(['isEnabled', 'approvedHash', 'source', 'jobState'])
       Plugin.init(sequelize)
       const plugin = await Plugin.findByPk('e6205690-916c-4add-9a2b-2548266996ef')
       expect(plugin.isEnabled).to.be.false
@@ -76,8 +78,37 @@ describe('Migration v3.1.0-create-plugins-table', () => {
         updatedAt: { type: DataTypes.DATE, allowNull: false }
       })
       Plugin.init(sequelize)
-      expect(await Plugin.addMissingColumns()).to.have.members(['version', 'config', 'extraData', 'isEnabled', 'approvedHash', 'source'])
+      expect(await Plugin.addMissingColumns()).to.have.members(['version', 'config', 'extraData', 'isEnabled', 'approvedHash', 'source', 'jobState'])
       expect(await Plugin.addMissingColumns()).to.deep.equal([])
+    })
+
+    it('should create the pluginUserData table the PluginUserData model can use', async () => {
+      await up({ context: { queryInterface, logger } })
+
+      expect(await queryInterface.tableExists('pluginUserData')).to.be.true
+      const columns = await queryInterface.describeTable('pluginUserData')
+      expect(Object.keys(columns)).to.have.members(['id', 'config', 'storage', 'createdAt', 'updatedAt', 'pluginId', 'userId'])
+
+      // The models must match the table, and syncing them must not add a second index
+      User.init(sequelize)
+      Plugin.init(sequelize)
+      PluginUserData.init(sequelize)
+      expect(Object.keys(columns)).to.have.members(Object.keys(PluginUserData.getAttributes()))
+      await sequelize.sync()
+      const indexes = (await queryInterface.showIndex('pluginUserData')).filter((index) => !index.primary && !index.name.startsWith('sqlite_autoindex'))
+      expect(indexes.map((index) => [index.name, index.unique, index.fields.map((field) => field.attribute)])).to.deep.equal([['plugin_user_data_plugin_id_user_id', true, ['pluginId', 'userId']]])
+
+      const user = await User.create({ username: 'user', type: 'user', isActive: true })
+      const pluginId = 'e6205690-916c-4add-9a2b-2548266996ef'
+      await Plugin.create({ id: pluginId, name: 'example', version: '1.0.0' })
+      await PluginUserData.create({ pluginId, userId: user.id, config: { token: 'x' } })
+      let rejected = false
+      await PluginUserData.create({ pluginId, userId: user.id }).catch(() => (rejected = true))
+      expect(rejected, 'a second row for the same plugin and user').to.be.true
+
+      // Rows are deleted with their user
+      await user.destroy()
+      expect(await PluginUserData.count()).to.equal(0)
     })
 
     it('should be idempotent', async () => {
@@ -85,15 +116,18 @@ describe('Migration v3.1.0-create-plugins-table', () => {
       await up({ context: { queryInterface, logger } })
 
       expect(await queryInterface.tableExists('plugins')).to.be.true
+      expect(await queryInterface.tableExists('pluginUserData')).to.be.true
       expect(logger.info.calledWith('[3.1.0 migration] table "plugins" already exists')).to.be.true
+      expect(logger.info.calledWith('[3.1.0 migration] table "pluginUserData" already exists')).to.be.true
     })
   })
 
   describe('down', () => {
-    it('should drop the plugins table and be idempotent', async () => {
+    it('should drop the plugins tables and be idempotent', async () => {
       await up({ context: { queryInterface, logger } })
       await down({ context: { queryInterface, logger } })
       expect(await queryInterface.tableExists('plugins')).to.be.false
+      expect(await queryInterface.tableExists('pluginUserData')).to.be.false
 
       await down({ context: { queryInterface, logger } })
       expect(logger.info.calledWith('[3.1.0 migration] table "plugins" does not exist')).to.be.true

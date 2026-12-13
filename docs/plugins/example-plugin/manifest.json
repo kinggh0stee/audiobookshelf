@@ -1,32 +1,77 @@
 {
   "id": "4f0e7e0c-5b52-4c38-9a5f-2b8a1f0d6c11",
   "name": "Example Plugin",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "apiVersion": 1,
   "owner": "audiobookshelf",
-  "description": "Lets users report problems with an item and can notify a webhook when someone finishes an item. A starting point for writing your own plugin.",
+  "description": "Lets users report problems with items and episodes, shows the reports to admins, and can send reports and finished items to a webhook. A starting point for writing your own plugin.",
+  "descriptionKey": "PluginDescription",
   "requiredServerVersion": ">=2.38.0",
   "config": {
-    "description": "Reports are kept in the server logs. Set a webhook URL to also send them, as JSON, to another service.",
+    "description": "Reports are kept in the plugin's storage and in the server log. Set a webhook URL to also send them, as JSON, to another service.",
+    "descriptionKey": "ConfigDescription",
     "formFields": [
+      { "type": "section", "label": "Webhook", "labelKey": "SectionWebhook" },
       {
         "name": "webhookUrl",
         "type": "text",
         "label": "Webhook URL",
+        "labelKey": "LabelWebhookUrl",
         "placeholder": "https://example.com/hooks/audiobookshelf",
-        "description": "Reports and finished notifications are sent here with a POST request"
+        "pattern": "https?://.+",
+        "description": "Reports and notifications are sent here with a POST request",
+        "descriptionKey": "LabelWebhookUrlHelp"
       },
       {
         "name": "webhookToken",
         "type": "password",
         "label": "Webhook token",
+        "labelKey": "LabelWebhookToken",
         "description": "Sent in the Authorization header as a bearer token. Leave empty if the webhook needs none."
       },
+      { "type": "section", "label": "Notifications", "labelKey": "SectionNotifications" },
       {
         "name": "notifyOnFinished",
         "type": "checkbox",
         "label": "Notify the webhook when a user finishes an item",
+        "labelKey": "LabelNotifyOnFinished",
         "default": false
+      },
+      {
+        "name": "finishedLibraries",
+        "type": "library",
+        "multiple": true,
+        "label": "Only for items in these libraries",
+        "labelKey": "LabelFinishedLibraries",
+        "description": "Leave empty for all libraries",
+        "showIf": { "field": "notifyOnFinished", "equals": true }
+      },
+      {
+        "name": "dailySummary",
+        "type": "checkbox",
+        "label": "Send a daily summary of new reports",
+        "labelKey": "LabelDailySummary",
+        "default": false
+      }
+    ]
+  },
+  "userConfig": {
+    "description": "What the Example Plugin sends about you to the webhook that your admin set up.",
+    "formFields": [
+      {
+        "name": "shareFinished",
+        "type": "checkbox",
+        "label": "Tell the webhook when I finish an item",
+        "labelKey": "LabelShareFinished",
+        "default": true
+      },
+      {
+        "name": "displayName",
+        "type": "text",
+        "label": "Name to use in notifications",
+        "labelKey": "LabelDisplayName",
+        "description": "Leave empty to use your username",
+        "maxLength": 50
       }
     ]
   },
@@ -35,36 +80,128 @@
       "name": "reportItem",
       "target": "item.detail.actions",
       "label": "Report an issue",
+      "labelKey": "ActionReport",
       "prompt": {
         "message": "What is wrong with this item?",
+        "messageKey": "PromptReportItem",
         "formFields": [
           {
             "name": "issue",
             "type": "select",
             "label": "Issue",
+            "labelKey": "LabelIssue",
             "required": true,
             "default": "metadata",
             "options": [
-              { "value": "metadata", "label": "Wrong metadata" },
-              { "value": "audio", "label": "Audio problem" },
-              { "value": "chapters", "label": "Missing or wrong chapters" },
-              { "value": "other", "label": "Other" }
+              { "value": "metadata", "label": "Wrong metadata", "labelKey": "IssueMetadata" },
+              { "value": "audio", "label": "Audio problem", "labelKey": "IssueAudio" },
+              { "value": "chapters", "label": "Missing or wrong chapters", "labelKey": "IssueChapters" },
+              { "value": "other", "label": "Other", "labelKey": "IssueOther" }
             ]
           },
-          {
-            "name": "details",
-            "type": "textarea",
-            "label": "Details",
-            "maxLength": 2000
-          }
+          { "name": "details", "type": "textarea", "label": "Details", "labelKey": "LabelDetails", "maxLength": 2000 }
         ]
+      }
+    },
+    {
+      "name": "reportItemFromCard",
+      "target": "item.card.actions",
+      "label": "Report an issue",
+      "labelKey": "ActionReport",
+      "prompt": {
+        "message": "What is wrong with this item?",
+        "messageKey": "PromptReportItem",
+        "formFields": [
+          {
+            "name": "issue",
+            "type": "select",
+            "label": "Issue",
+            "labelKey": "LabelIssue",
+            "required": true,
+            "default": "metadata",
+            "options": [
+              { "value": "metadata", "label": "Wrong metadata", "labelKey": "IssueMetadata" },
+              { "value": "audio", "label": "Audio problem", "labelKey": "IssueAudio" },
+              { "value": "chapters", "label": "Missing or wrong chapters", "labelKey": "IssueChapters" },
+              { "value": "other", "label": "Other", "labelKey": "IssueOther" }
+            ]
+          },
+          { "name": "details", "type": "textarea", "label": "Details", "labelKey": "LabelDetails", "maxLength": 2000 }
+        ]
+      }
+    },
+    {
+      "name": "reportEpisode",
+      "target": "episode.actions",
+      "label": "Report an issue",
+      "labelKey": "ActionReport",
+      "prompt": {
+        "message": "What is wrong with this episode?",
+        "messageKey": "PromptReportEpisode",
+        "formFields": [{ "name": "details", "type": "textarea", "label": "Details", "labelKey": "LabelDetails", "required": true, "maxLength": 2000 }]
       }
     },
     {
       "name": "showReportCount",
       "target": "item.detail.actions",
       "label": "Show issue reports",
+      "labelKey": "ActionShowReports",
+      "restrictToAccountTypes": ["admin", "root"]
+    },
+    {
+      "name": "reportsPanel",
+      "target": "item.detail.panel",
+      "label": "Issue reports",
+      "labelKey": "PanelReports",
+      "restrictToAccountTypes": ["admin", "root"]
+    },
+    {
+      "name": "libraryReports",
+      "target": "library.toolbar.actions",
+      "label": "Show issue reports",
+      "labelKey": "ActionShowReports",
       "restrictToAccountTypes": ["admin", "root"]
     }
-  ]
+  ],
+  "jobs": [
+    {
+      "name": "reportSummary",
+      "label": "Send report summary",
+      "labelKey": "JobReportSummary",
+      "description": "Sends the reports made since the last summary to the webhook, when the daily summary is on",
+      "schedule": "0 8 * * *"
+    }
+  ],
+  "routes": [
+    { "method": "GET", "path": "/reports", "access": "admin" },
+    { "method": "DELETE", "path": "/reports/:libraryItemId", "access": "admin" }
+  ],
+  "localization": {
+    "de": {
+      "PluginDescription": "Benutzer können Probleme mit Titeln und Episoden melden. Admins sehen die Meldungen, und das Plugin kann Meldungen und beendete Titel an einen Webhook senden.",
+      "ConfigDescription": "Meldungen werden im Speicher des Plugins und im Serverprotokoll abgelegt. Mit einer Webhook-URL werden sie zusätzlich als JSON an einen anderen Dienst gesendet.",
+      "SectionWebhook": "Webhook",
+      "SectionNotifications": "Benachrichtigungen",
+      "LabelWebhookUrl": "Webhook-URL",
+      "LabelWebhookUrlHelp": "Meldungen und Benachrichtigungen werden per POST hierher gesendet",
+      "LabelWebhookToken": "Webhook-Token",
+      "LabelNotifyOnFinished": "Webhook benachrichtigen, wenn jemand einen Titel beendet",
+      "LabelFinishedLibraries": "Nur für Titel in diesen Bibliotheken",
+      "LabelDailySummary": "Tägliche Zusammenfassung neuer Meldungen senden",
+      "LabelShareFinished": "Dem Webhook mitteilen, wenn ich einen Titel beende",
+      "LabelDisplayName": "Name in Benachrichtigungen",
+      "ActionReport": "Problem melden",
+      "ActionShowReports": "Problemmeldungen anzeigen",
+      "PromptReportItem": "Was stimmt mit diesem Titel nicht?",
+      "PromptReportEpisode": "Was stimmt mit dieser Episode nicht?",
+      "LabelIssue": "Problem",
+      "LabelDetails": "Details",
+      "IssueMetadata": "Falsche Metadaten",
+      "IssueAudio": "Audioproblem",
+      "IssueChapters": "Fehlende oder falsche Kapitel",
+      "IssueOther": "Anderes",
+      "PanelReports": "Problemmeldungen",
+      "JobReportSummary": "Zusammenfassung senden"
+    }
+  }
 }

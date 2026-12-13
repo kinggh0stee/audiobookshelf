@@ -162,6 +162,11 @@ class Database {
     return this.models.plugin
   }
 
+  /** @type {typeof import('./models/PluginUserData')} */
+  get pluginUserDataModel() {
+    return this.models.pluginUserData
+  }
+
   /**
    * Check if db file exists
    * @returns {boolean}
@@ -346,6 +351,7 @@ class Database {
     require('./models/CustomMetadataProvider').init(this.sequelize)
     require('./models/MediaItemShare').init(this.sequelize)
     require('./models/Plugin').init(this.sequelize)
+    require('./models/PluginUserData').init(this.sequelize)
 
     return this.sequelize.sync({ force, alter: false })
   }
