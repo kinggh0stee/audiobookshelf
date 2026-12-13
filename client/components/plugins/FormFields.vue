@@ -7,6 +7,12 @@
       </div>
       <ui-textarea-with-label v-else-if="field.type === 'textarea'" :value="value[field.name]" :label="fieldLabel(field)" :rows="3" :disabled="disabled" @input="updateValue(field, $event)" />
       <ui-dropdown v-else-if="field.type === 'select'" :value="value[field.name]" :label="fieldLabel(field)" :items="selectItems(field)" :disabled="disabled" @input="updateValue(field, $event)" />
+      <div v-else-if="field.type === 'password' && isSecretSet(field)" class="flex items-end">
+        <div class="grow">
+          <ui-text-input-with-label :value="value[field.name] || ''" :label="fieldLabel(field)" :placeholder="value[field.name] === null ? $strings.MessagePluginSecretWillBeCleared : $strings.MessagePluginSecretSaved" type="password" :disabled="disabled" @input="updateValue(field, $event)" />
+        </div>
+        <ui-btn v-if="value[field.name] !== null" type="button" small class="ml-2 mb-0.5" :disabled="disabled" @click="updateValue(field, null)">{{ $strings.ButtonClear }}</ui-btn>
+      </div>
       <ui-text-input-with-label v-else :value="value[field.name]" :label="fieldLabel(field)" :placeholder="field.placeholder || undefined" :type="inputType(field)" :disabled="disabled" @input="updateValue(field, $event)" />
       <p v-if="field.description" class="text-xs text-gray-300 px-1 pt-1">{{ field.description }}</p>
     </div>
@@ -33,11 +39,22 @@ export default {
       type: String,
       default: 'plugin-field'
     },
+    /**
+     * Names of password fields with a saved value. The server never sends saved passwords:
+     * an empty value keeps the saved password and null removes it.
+     */
+    secretsSet: {
+      type: Array,
+      default: () => []
+    },
     disabled: Boolean
   },
   methods: {
     fieldId(field) {
       return `${this.idPrefix}-${field.name}`
+    },
+    isSecretSet(field) {
+      return this.secretsSet.includes(field.name)
     },
     fieldLabel(field) {
       return field.required ? `${field.label} *` : field.label

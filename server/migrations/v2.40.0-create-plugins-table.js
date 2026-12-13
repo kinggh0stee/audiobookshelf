@@ -12,7 +12,39 @@ const migrationName = `${migrationVersion}-create-plugins-table`
 const loggerPrefix = `[${migrationVersion} migration]`
 
 /**
+ * @param {typeof import('sequelize').DataTypes} DataTypes
+ */
+function getPluginColumns(DataTypes) {
+  return {
+    id: {
+      type: DataTypes.UUID,
+      primaryKey: true
+    },
+    name: DataTypes.STRING,
+    version: DataTypes.STRING,
+    config: DataTypes.JSON,
+    extraData: DataTypes.JSON,
+    isEnabled: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false
+    },
+    approvedHash: DataTypes.STRING,
+    source: DataTypes.JSON,
+    createdAt: {
+      type: DataTypes.DATE,
+      allowNull: false
+    },
+    updatedAt: {
+      type: DataTypes.DATE,
+      allowNull: false
+    }
+  }
+}
+
+/**
  * This upward migration creates the plugins table.
+ * If the table exists (created by a development version of the plugin system), missing columns are added.
  *
  * @param {MigrationOptions} options - an object containing the migration context.
  * @returns {Promise<void>} - A promise that resolves when the migration is complete.
@@ -20,29 +52,19 @@ const loggerPrefix = `[${migrationVersion} migration]`
 async function up({ context: { queryInterface, logger } }) {
   logger.info(`${loggerPrefix} UPGRADE BEGIN: ${migrationName}`)
 
+  const DataTypes = queryInterface.sequelize.Sequelize.DataTypes
+  const columns = getPluginColumns(DataTypes)
   if (await queryInterface.tableExists('plugins')) {
     logger.info(`${loggerPrefix} table "plugins" already exists`)
+    const tableColumns = await queryInterface.describeTable('plugins')
+    for (const [name, column] of Object.entries(columns)) {
+      if (tableColumns[name]) continue
+      logger.info(`${loggerPrefix} adding column "${name}" to table "plugins"`)
+      await queryInterface.addColumn('plugins', name, column)
+    }
   } else {
     logger.info(`${loggerPrefix} creating table "plugins"`)
-    const DataTypes = queryInterface.sequelize.Sequelize.DataTypes
-    await queryInterface.createTable('plugins', {
-      id: {
-        type: DataTypes.UUID,
-        primaryKey: true
-      },
-      name: DataTypes.STRING,
-      version: DataTypes.STRING,
-      config: DataTypes.JSON,
-      extraData: DataTypes.JSON,
-      createdAt: {
-        type: DataTypes.DATE,
-        allowNull: false
-      },
-      updatedAt: {
-        type: DataTypes.DATE,
-        allowNull: false
-      }
-    })
+    await queryInterface.createTable('plugins', columns)
     logger.info(`${loggerPrefix} created table "plugins"`)
   }
 
