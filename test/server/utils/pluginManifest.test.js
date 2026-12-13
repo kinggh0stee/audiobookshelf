@@ -49,7 +49,7 @@ describe('pluginManifest', () => {
       expect(validatePluginManifest(baseManifest({ id: 'my-plugin' })).errors).to.include('"id" must be a UUID')
       expect(validatePluginManifest(baseManifest({ version: '1.0' })).manifest).to.be.null
       expect(validatePluginManifest(baseManifest({ requiredServerVersion: 'not a range' })).manifest).to.be.null
-      expect(validatePluginManifest(baseManifest({ requiredServerVersion: '>=2.39.0' })).manifest.requiredServerVersion).to.equal('>=2.39.0')
+      expect(validatePluginManifest(baseManifest({ requiredServerVersion: '>=2.40.0' })).manifest.requiredServerVersion).to.equal('>=2.40.0')
     })
 
     it('should lowercase the id', () => {

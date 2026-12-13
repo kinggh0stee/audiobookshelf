@@ -7,7 +7,7 @@
  * @property {MigrationContext} context - an object containing the migration context.
  */
 
-const migrationVersion = '2.39.0'
+const migrationVersion = '2.40.0'
 const migrationName = `${migrationVersion}-create-plugins-table`
 const loggerPrefix = `[${migrationVersion} migration]`
 

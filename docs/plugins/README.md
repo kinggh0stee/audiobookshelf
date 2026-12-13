@@ -4,7 +4,7 @@ Plugins add features to Audiobookshelf that do not belong in the core server. Th
 
 > **Security:** plugins run inside the server process with full access to the database, the file system and the network. A broken plugin can stop the server. Only install plugins you trust.
 >
-> Users with upload permission can write files in library folders, so the server loads no plugins when the plugins folder is inside a library folder or contains one. Keep the metadata folder outside your library folders.
+> Users with upload permission can write files in library folders. The server refuses uploads whose real destination, after following symlinks, is inside the plugins folder, even when plugins are off. It also loads no plugins when the plugins folder is inside a library folder or contains one. Keep the metadata folder outside your library folders.
 
 ## Enabling plugins
 
@@ -43,7 +43,7 @@ example-plugin/
   "description": "What the plugin does",
   "repositoryUrl": "https://github.com/you/abs-example-plugin",
   "documentationUrl": "https://github.com/you/abs-example-plugin#readme",
-  "requiredServerVersion": ">=2.39.0",
+  "requiredServerVersion": ">=2.40.0",
   "config": {
     "description": "Shown above the settings form",
     "formFields": []
@@ -94,6 +94,8 @@ Used by `config.formFields` and by extension prompts (`prompt.formFields`).
 | `default`     | no       | Must match the type (string, number, boolean, or a select option value)                          |
 | `options`     | select   | Array of `{ "value": "...", "label": "..." }`, or strings used as value and label                |
 | `maxLength`   | no       | `text`, `textarea` and `password` only. Longest value accepted, up to 100000. Defaults to 10000. |
+
+`password` fields hide the value while it is typed. The value is stored as plain text and the API returns it to admins, as it does the SMTP password in the email settings.
 
 The server validates submitted values against the form fields before calling the plugin: unknown keys are dropped, numbers are converted, values longer than `maxLength` are rejected, and empty optional values become `""` (text types), `null` (number and select) or `false` (checkbox).
 

@@ -100,6 +100,11 @@ class PluginManager {
     this.initTimeoutMs = DEFAULT_INIT_TIMEOUT_MS
   }
 
+  /** @returns {string} the plugins folder, {MetadataPath}/plugins */
+  getDefaultPluginsPath() {
+    return Path.join(global.MetadataPath, 'plugins')
+  }
+
   /** @returns {PluginEntry[]} */
   get loadedPlugins() {
     return this.plugins.filter((plugin) => this.isLoaded(plugin))
@@ -133,7 +138,7 @@ class PluginManager {
     }
 
     this.podcastManager = podcastManager
-    this.pluginsPath = pluginsPath || Path.join(global.MetadataPath, 'plugins')
+    this.pluginsPath = pluginsPath || this.getDefaultPluginsPath()
     Logger.info(`[PluginManager] Plugins are enabled. Loading plugins from "${this.pluginsPath}"`)
 
     try {
