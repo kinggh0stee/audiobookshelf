@@ -247,6 +247,19 @@ describe('search', () => {
     sinon.restore()
   })
 
+  describe('plugin metadata providers', () => {
+    it('searches the plugin provider and skips the fuzzy search', async () => {
+      const PluginManager = require('../../../server/managers/PluginManager')
+      const matches = [{ title: 'From plugin' }]
+      const searchMetadata = sinon.stub(PluginManager, 'searchMetadata').resolves(matches)
+      const slug = 'plugin-e6205690-916c-4add-9a2b-2548266996ef-catalog'
+      expect(await bookFinder.search(null, slug, t, a, 'isbn', 'asin')).to.equal(matches)
+      expect(searchMetadata.calledOnceWith(slug, { title: t, author: a, isbn: 'isbn', asin: 'asin' })).to.be.true
+      expect(searchMetadata.firstCall.args[2].timeoutMs).to.be.a('number')
+      sinon.assert.callCount(bookFinder.runSearch, 0)
+    })
+  })
+
   describe('search title is empty', () => {
     it('returns empty result', async () => {
       expect(await bookFinder.search(null, '', '', a)).to.deep.equal([])

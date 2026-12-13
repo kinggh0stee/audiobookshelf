@@ -342,6 +342,7 @@ class ApiRouter {
     this.router.post('/plugins/repositories', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.addRepository.bind(this))
     this.router.delete('/plugins/repositories/:repositoryId', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.removeRepository.bind(this))
     this.router.get('/plugins/catalog', pluginsEnabled, pluginsAdmin, PluginController.getCatalog.bind(this))
+    this.router.get('/plugins/user-settings', pluginsEnabled, PluginController.getUserSettings.bind(this))
     this.router.post('/plugins/install', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.install.bind(this))
     this.router.get('/plugins/:id', pluginsEnabled, pluginsAdmin, PluginController.getOne.bind(this))
     this.router.delete('/plugins/:id', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.uninstall.bind(this))
@@ -350,6 +351,11 @@ class ApiRouter {
     this.router.post('/plugins/:id/disable', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.disable.bind(this))
     this.router.post('/plugins/:id/reload', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.reload.bind(this))
     this.router.post('/plugins/:id/action', pluginsEnabled, PluginController.runAction.bind(this))
+    this.router.get('/plugins/:id/panels/:extension', pluginsEnabled, PluginController.getPanel.bind(this))
+    this.router.post('/plugins/:id/user-config', pluginsEnabled, PluginController.updateUserConfig.bind(this))
+    this.router.post('/plugins/:id/jobs/:jobName/run', pluginsEnabled, pluginsAdmin, PluginController.runJob.bind(this))
+    // API routes of plugins. Each route in the plugin manifest says who can call it.
+    this.router.all(/^\/plugins\/[^/]+\/routes(\/.*)?$/, pluginsEnabled, PluginController.handleRoute.bind(this))
 
     //
     // Share routes
