@@ -1,5 +1,5 @@
 const { expect } = require('chai')
-const { validatePluginManifest, validateFormValues, getDefaultFormValues } = require('../../../server/utils/pluginManifest')
+const { validatePluginManifest, validateFormValues, getDefaultFormValues, DEFAULT_TEXT_MAX_LENGTH, TEXT_MAX_LENGTH_LIMIT } = require('../../../server/utils/pluginManifest')
 
 const PLUGIN_ID = 'e6205690-916c-4add-9a2b-2548266996ef'
 
@@ -22,7 +22,7 @@ describe('pluginManifest', () => {
         name: 'Example Plugin',
         version: '1.0.0',
         description: null,
-        author: null,
+        owner: null,
         repositoryUrl: null,
         documentationUrl: null,
         requiredServerVersion: null,
@@ -49,7 +49,7 @@ describe('pluginManifest', () => {
       expect(validatePluginManifest(baseManifest({ id: 'my-plugin' })).errors).to.include('"id" must be a UUID')
       expect(validatePluginManifest(baseManifest({ version: '1.0' })).manifest).to.be.null
       expect(validatePluginManifest(baseManifest({ requiredServerVersion: 'not a range' })).manifest).to.be.null
-      expect(validatePluginManifest(baseManifest({ requiredServerVersion: '>=2.39.0' })).manifest.requiredServerVersion).to.equal('>=2.39.0')
+      expect(validatePluginManifest(baseManifest({ requiredServerVersion: '>=2.40.0' })).manifest.requiredServerVersion).to.equal('>=2.40.0')
     })
 
     it('should lowercase the id', () => {
@@ -65,6 +65,13 @@ describe('pluginManifest', () => {
     it('should drop unknown keys', () => {
       const { manifest } = validatePluginManifest(baseManifest({ somethingElse: true }))
       expect(manifest).to.not.have.property('somethingElse')
+    })
+
+    it('should keep the owner and require it to be a string', () => {
+      expect(validatePluginManifest(baseManifest({ owner: 'someone' })).manifest.owner).to.equal('someone')
+      const { manifest, errors } = validatePluginManifest(baseManifest({ owner: 5 }))
+      expect(manifest).to.be.null
+      expect(errors).to.deep.equal(['"owner" must be a string'])
     })
 
     it('should validate and normalize config form fields', () => {
@@ -83,7 +90,7 @@ describe('pluginManifest', () => {
       expect(errors).to.deep.equal([])
       expect(manifest.config.description).to.equal('Settings')
       expect(manifest.config.formFields).to.deep.equal([
-        { name: 'requestAddress', type: 'text', label: 'Request address', description: null, placeholder: null, required: true, default: null },
+        { name: 'requestAddress', type: 'text', label: 'Request address', description: null, placeholder: null, required: true, default: null, maxLength: DEFAULT_TEXT_MAX_LENGTH },
         { name: 'enable', type: 'checkbox', label: 'Enable', description: null, placeholder: null, required: false, default: false },
         {
           name: 'mode',
@@ -109,6 +116,12 @@ describe('pluginManifest', () => {
         [{ name: 'a', type: 'select', label: 'A' }],
         [{ name: 'a', type: 'checkbox', label: 'A', default: 'yes' }],
         [{ name: 'a', type: 'select', label: 'A', options: ['x'], default: 'y' }],
+        [{ name: 'a', type: 'number', label: 'A', maxLength: 5 }],
+        [{ name: 'a', type: 'text', label: 'A', maxLength: 0 }],
+        [{ name: 'a', type: 'text', label: 'A', maxLength: 1.5 }],
+        [{ name: 'a', type: 'text', label: 'A', maxLength: '10' }],
+        [{ name: 'a', type: 'text', label: 'A', maxLength: TEXT_MAX_LENGTH_LIMIT + 1 }],
+        [{ name: 'a', type: 'text', label: 'A', maxLength: 3, default: 'abcd' }],
         [
           { name: 'a', type: 'text', label: 'A' },
           { name: 'a', type: 'text', label: 'B' }
@@ -119,6 +132,19 @@ describe('pluginManifest', () => {
         expect(manifest, JSON.stringify(formFields)).to.be.null
         expect(errors).to.have.length.greaterThan(0)
       }
+    })
+
+    it('should keep a valid maxLength on text fields', () => {
+      const formFields = [
+        { name: 'a', type: 'textarea', label: 'A', maxLength: TEXT_MAX_LENGTH_LIMIT },
+        { name: 'b', type: 'password', label: 'B', maxLength: 3, default: 'abc' }
+      ]
+      const { manifest, errors } = validatePluginManifest(baseManifest({ config: { formFields } }))
+      expect(errors).to.deep.equal([])
+      expect(manifest.config.formFields.map((field) => [field.name, field.maxLength, field.default])).to.deep.equal([
+        ['a', TEXT_MAX_LENGTH_LIMIT, null],
+        ['b', 3, 'abc']
+      ])
     })
 
     it('should validate extensions', () => {
@@ -194,6 +220,17 @@ describe('pluginManifest', () => {
       const { values, errors } = validateFormValues(formFields, { address: 'a' })
       expect(errors).to.deep.equal([])
       expect(values).to.deep.equal({ address: 'a', note: '', count: null, enable: false, mode: null })
+    })
+
+    it('should reject text longer than the field maxLength', () => {
+      const longest = 'x'.repeat(DEFAULT_TEXT_MAX_LENGTH)
+      expect(validateFormValues(formFields, { address: 'a', note: longest }).errors).to.deep.equal([])
+      expect(validateFormValues(formFields, { address: 'a', note: `${longest}x` }).errors).to.deep.equal([`"Note" must be at most ${DEFAULT_TEXT_MAX_LENGTH} characters`])
+
+      const { manifest: shortManifest } = validatePluginManifest(baseManifest({ config: { formFields: [{ name: 'code', type: 'text', label: 'Code', maxLength: 4 }] } }))
+      const shortFields = shortManifest.config.formFields
+      expect(validateFormValues(shortFields, { code: 'abcd' }).values).to.deep.equal({ code: 'abcd' })
+      expect(validateFormValues(shortFields, { code: 'abcde' }).errors).to.deep.equal(['"Code" must be at most 4 characters'])
     })
   })
 

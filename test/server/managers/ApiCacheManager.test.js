@@ -109,6 +109,20 @@ describe('ApiCacheManager', () => {
     })
   })
 
+  describe('clear on plugin', () => {
+    it('should keep the cache when a plugin record is saved', () => {
+      const key = JSON.stringify({ user: 'u', url: '/libraries/abc-123/items' })
+      const cache = new LRUCache({ max: 10 })
+      cache.set(key, { body: '[]', headers: {}, statusCode: 200 })
+      const manager = new ApiCacheManager(cache)
+
+      manager.clear({ name: 'plugin' }, 'afterUpdate')
+
+      expect(cache.get(key)).to.deep.equal({ body: '[]', headers: {}, statusCode: 200 })
+      expect(manager.getCacheVersion('/libraries/abc-123/items')).to.equal(0)
+    })
+  })
+
   describe('in-flight invalidation', () => {
     it('should not cache response when full clear happens while request is in flight', () => {
       const lruCache = new LRUCache({ max: 10 })
