@@ -21,16 +21,23 @@
     <modals-rssfeed-open-close-modal />
     <modals-raw-cover-preview-modal />
     <modals-share-modal />
+    <modals-plugin-extension-modal v-model="showPluginExtensionModal" :plugin-extension="selectedPluginExtension" :entity-id="selectedPluginEntityId" />
     <prompt-confirm />
     <readers-reader />
   </div>
 </template>
 
 <script>
+import pluginExtensionsMixin from '@/mixins/pluginExtensions'
+
 export default {
   middleware: 'authenticated',
+  mixins: [pluginExtensionsMixin],
   data() {
     return {
+      showPluginExtensionModal: false,
+      selectedPluginExtension: null,
+      selectedPluginEntityId: null,
       socket: null,
       isSocketConnected: false,
       isSocketAuthenticated: false,
@@ -369,15 +376,38 @@ export default {
 
       this.$store.commit('libraries/setEReaderDevices', data.ereaderDevices)
     },
-    async pluginsUpdated() {
-      // Plugins were enabled, disabled, installed or removed: load the extensions this user can use again
+    async loadPluginExtensions() {
+      // Plugin extensions this user can use, with the plugins' text in the current language
       if (!this.$store.getters['getPluginsEnabled']) return
-      const data = await this.$axios.$get('/api/plugins/extensions').catch((error) => {
+      const lang = encodeURIComponent(this.$languageCodes.current || '')
+      const data = await this.$axios.$get(`/api/plugins/extensions?lang=${lang}`).catch((error) => {
         console.error('Failed to load plugin extensions', error)
         return null
       })
       if (data) this.$store.commit('setPlugins', data.plugins)
+    },
+    async pluginsUpdated() {
+      // Plugins were enabled, disabled, installed or removed
+      if (!this.$store.getters['getPluginsEnabled']) return
+      await this.loadPluginExtensions()
       this.$eventBus.$emit('plugins-updated')
+      // Plugins can add metadata providers
+      this.$store.dispatch('scanners/refreshProviders')
+    },
+    /**
+     * Run a plugin extension, or show its prompt first
+     *
+     * @param {{ pluginExtension: { pluginId: string, pluginName: string, extension: Object }, entityId: string }} payload
+     */
+    pluginExtensionClick(payload) {
+      if (!payload?.pluginExtension) return
+      if (payload.pluginExtension.extension.prompt) {
+        this.selectedPluginExtension = payload.pluginExtension
+        this.selectedPluginEntityId = payload.entityId
+        this.showPluginExtensionModal = true
+      } else {
+        this.runPluginExtensionAction(payload.pluginExtension, payload.entityId)
+      }
     },
     customMetadataProviderAdded(provider) {
       if (!provider?.id) return
@@ -612,6 +642,7 @@ export default {
       console.log('Changed lang', code)
       this.currentLang = code
       document.documentElement.lang = code
+      this.loadPluginExtensions()
     }
   },
   beforeMount() {
@@ -622,10 +653,12 @@ export default {
     this.resize()
     this.$eventBus.$on('change-lang', this.changeLanguage)
     this.$eventBus.$on('token_refreshed', this.tokenRefreshed)
+    this.$eventBus.$on('plugin-extension-click', this.pluginExtensionClick)
     window.addEventListener('resize', this.resize)
     window.addEventListener('keydown', this.keyDown)
 
     this.$store.dispatch('libraries/load')
+    this.loadPluginExtensions()
 
     this.initLocalStorage()
 
@@ -645,6 +678,7 @@ export default {
   },
   beforeDestroy() {
     this.$eventBus.$off('change-lang', this.changeLanguage)
+    this.$eventBus.$off('plugin-extension-click', this.pluginExtensionClick)
     this.$eventBus.$off('token_refreshed', this.tokenRefreshed)
     window.removeEventListener('resize', this.resize)
     window.removeEventListener('keydown', this.keyDown)
