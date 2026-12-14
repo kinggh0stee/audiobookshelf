@@ -1,7 +1,8 @@
 const CustomProviderAdapter = require('../providers/CustomProviderAdapter')
+const { validateFormFields, validateFormValues } = require('./pluginManifest')
 
 /**
- * Checks for what plugin hooks return: item page panels, API route responses and metadata matches.
+ * Checks for what plugin hooks return: item page panels, API route responses, metadata matches and pages.
  * A plugin is trusted code, so these checks are there to give plugin authors clear errors
  * and to keep the client safe from values it cannot show, not to stop a hostile plugin.
  */
@@ -137,11 +138,210 @@ function normalizeMetadataMatches(value) {
   return { matches }
 }
 
+const PAGE_MAX_BLOCKS = 100
+const PAGE_TITLE_MAX_LENGTH = 200
+const PAGE_TEXT_MAX_LENGTH = 10000
+const PAGE_LABEL_MAX_LENGTH = 200
+const PAGE_CELL_MAX_LENGTH = 2000
+const PAGE_CONFIRM_MAX_LENGTH = 1000
+const PAGE_MAX_STATS = 20
+const PAGE_MAX_COLUMNS = 20
+const PAGE_MAX_ROWS = 500
+const PAGE_MAX_LINKS = 50
+const PAGE_MAX_BUTTONS = 10
+const PAGE_MAX_ROW_ACTIONS = 5
+const PAGE_ACTION_DATA_MAX_LENGTH = 10000
+const PAGE_TEXT_STYLES = ['normal', 'muted', 'success', 'warning', 'error']
+const PAGE_BUTTON_STYLES = ['primary', 'success', 'error']
+const PAGE_BLOCK_TYPES = ['heading', 'text', 'stats', 'table', 'links', 'form', 'buttons']
+
+/**
+ * @typedef PluginPageAction a button or a row action
+ * @property {string} name
+ * @property {string} label
+ * @property {'primary'|'success'|'error'} style
+ * @property {string|null} confirm asks the user before running the action
+ *
+ * @typedef PluginPageContent What the onPage hook returns, checked. The client shows all of it as plain text.
+ * @property {string|null} title
+ * @property {Object[]} blocks heading, text, stats, table, links, form and buttons blocks
+ */
+
+/**
+ * Check the value an onPage hook returned. Action names (forms, buttons and row actions) must be unique on the page.
+ *
+ * @param {*} value
+ * @returns {{ page: PluginPageContent|null, error?: string }}
+ */
+function normalizePage(value) {
+  if (!isPlainObject(value)) return { page: null, error: 'onPage must return an object: { title, blocks }' }
+
+  /**
+   * @param {*} text
+   * @param {string} path
+   * @param {number} maxLength
+   * @param {boolean} required
+   */
+  const checkText = (text, path, maxLength, required) => {
+    if (text === undefined || text === null || text === '') {
+      if (required) throw new Error(`"${path}" is required`)
+      return null
+    }
+    if (typeof text !== 'string') throw new Error(`"${path}" must be a string`)
+    if (text.length > maxLength) throw new Error(`"${path}" can be at most ${maxLength} characters`)
+    return text
+  }
+  const checkList = (list, path, maxLength) => {
+    if (!Array.isArray(list) || list.length > maxLength) throw new Error(`"${path}" must be an array of at most ${maxLength} entries`)
+    return list
+  }
+  const checkCell = (cell, path) => {
+    if (cell === undefined || cell === null) return ''
+    if (!['string', 'number', 'boolean'].includes(typeof cell)) throw new Error(`"${path}" must be a string, number, boolean or null`)
+    const text = String(cell)
+    if (text.length > PAGE_CELL_MAX_LENGTH) throw new Error(`"${path}" can be at most ${PAGE_CELL_MAX_LENGTH} characters`)
+    return text
+  }
+
+  const actionNames = new Set()
+  /**
+   * @param {*} action
+   * @param {string} path
+   * @returns {PluginPageAction}
+   */
+  const checkAction = (action, path) => {
+    if (!isPlainObject(action)) throw new Error(`"${path}" must be an object`)
+    if (typeof action.name !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(action.name)) throw new Error(`"${path}.name" must start with a letter and contain only letters, numbers, "_" or "-"`)
+    if (actionNames.has(action.name)) throw new Error(`"${path}.name" "${action.name}" is used by another action on the page`)
+    actionNames.add(action.name)
+    const style = action.style ?? 'primary'
+    if (!PAGE_BUTTON_STYLES.includes(style)) throw new Error(`"${path}.style" must be one of ${PAGE_BUTTON_STYLES.join(', ')}`)
+    return {
+      name: action.name,
+      label: checkText(action.label, `${path}.label`, PAGE_LABEL_MAX_LENGTH, true),
+      style,
+      confirm: checkText(action.confirm, `${path}.confirm`, PAGE_CONFIRM_MAX_LENGTH, false)
+    }
+  }
+
+  try {
+    const title = checkText(value.title, 'title', PAGE_TITLE_MAX_LENGTH, false)
+    const blocks = checkList(value.blocks ?? [], 'blocks', PAGE_MAX_BLOCKS).map((block, index) => {
+      const path = `blocks[${index}]`
+      if (!isPlainObject(block) || !PAGE_BLOCK_TYPES.includes(block.type)) throw new Error(`"${path}.type" must be one of ${PAGE_BLOCK_TYPES.join(', ')}`)
+      switch (block.type) {
+        case 'heading':
+          return { type: 'heading', text: checkText(block.text, `${path}.text`, PAGE_TITLE_MAX_LENGTH, true) }
+        case 'text': {
+          const style = block.style ?? 'normal'
+          if (!PAGE_TEXT_STYLES.includes(style)) throw new Error(`"${path}.style" must be one of ${PAGE_TEXT_STYLES.join(', ')}`)
+          return { type: 'text', text: checkText(block.text, `${path}.text`, PAGE_TEXT_MAX_LENGTH, true), style }
+        }
+        case 'stats':
+          return {
+            type: 'stats',
+            items: checkList(block.items, `${path}.items`, PAGE_MAX_STATS).map((item, itemIndex) => {
+              if (!isPlainObject(item)) throw new Error(`"${path}.items[${itemIndex}]" must be { label, value }`)
+              return { label: checkText(item.label, `${path}.items[${itemIndex}].label`, PAGE_LABEL_MAX_LENGTH, true), value: checkCell(item.value, `${path}.items[${itemIndex}].value`) }
+            })
+          }
+        case 'table': {
+          const columns = checkList(block.columns, `${path}.columns`, PAGE_MAX_COLUMNS).map((column, columnIndex) => {
+            if (!isPlainObject(column) || typeof column.key !== 'string' || !column.key) throw new Error(`"${path}.columns[${columnIndex}]" must be { key, label }`)
+            return { key: column.key, label: checkText(column.label, `${path}.columns[${columnIndex}].label`, PAGE_LABEL_MAX_LENGTH, true) }
+          })
+          if (!columns.length) throw new Error(`"${path}.columns" must have at least one column`)
+          const rowActions = checkList(block.rowActions ?? [], `${path}.rowActions`, PAGE_MAX_ROW_ACTIONS).map((action, actionIndex) => checkAction(action, `${path}.rowActions[${actionIndex}]`))
+          const rowIds = new Set()
+          const rows = checkList(block.rows ?? [], `${path}.rows`, PAGE_MAX_ROWS).map((row, rowIndex) => {
+            const rowPath = `${path}.rows[${rowIndex}]`
+            if (!isPlainObject(row)) throw new Error(`"${rowPath}" must be an object with a value for each column key`)
+            let id = null
+            if (rowActions.length) {
+              id = checkText(row.id, `${rowPath}.id`, PAGE_LABEL_MAX_LENGTH, true)
+              if (rowIds.has(id)) throw new Error(`"${rowPath}.id" "${id}" is used by another row`)
+              rowIds.add(id)
+            }
+            return { id, cells: columns.map((column) => checkCell(Object.prototype.hasOwnProperty.call(row, column.key) ? row[column.key] : null, `${rowPath}.${column.key}`)) }
+          })
+          return { type: 'table', columns, rows, rowActions, emptyText: checkText(block.emptyText, `${path}.emptyText`, PAGE_LABEL_MAX_LENGTH, false) }
+        }
+        case 'links':
+          return {
+            type: 'links',
+            links: checkList(block.links, `${path}.links`, PAGE_MAX_LINKS).map((link, linkIndex) => {
+              if (!isPlainObject(link) || !isHttpUrl(link.url)) throw new Error(`"${path}.links[${linkIndex}]" must be { label, url } with an http(s) url`)
+              return { label: checkText(link.label, `${path}.links[${linkIndex}].label`, PAGE_LABEL_MAX_LENGTH, true), url: link.url }
+            })
+          }
+        case 'form': {
+          // A form is an action: submitting it runs the action with the form's name
+          const { name } = checkAction({ name: block.name, label: 'form' }, path)
+          const submitLabel = checkText(block.submitLabel, `${path}.submitLabel`, PAGE_LABEL_MAX_LENGTH, false)
+          const errors = []
+          const formFields = validateFormFields(block.formFields, `${path}.formFields`, errors)
+          if (errors.length) throw new Error(errors[0])
+          if (!formFields.length) throw new Error(`"${path}.formFields" must have at least one field`)
+          if (block.values !== undefined && block.values !== null && !isPlainObject(block.values)) throw new Error(`"${path}.values" must be an object`)
+          // Values to show in the form. Password fields always start empty.
+          const { values } = validateFormValues(formFields, block.values || {})
+          for (const field of formFields) {
+            if (field.type === 'password') delete values[field.name]
+          }
+          return { type: 'form', name, submitLabel, formFields, values }
+        }
+        case 'buttons':
+          return {
+            type: 'buttons',
+            buttons: checkList(block.buttons, `${path}.buttons`, PAGE_MAX_BUTTONS).map((button, buttonIndex) => {
+              const action = checkAction(button, `${path}.buttons[${buttonIndex}]`)
+              let data = null
+              if (button.data !== undefined && button.data !== null) {
+                const json = isPlainObject(button.data) ? JSON.stringify(button.data) : undefined
+                if (json === undefined || json.length > PAGE_ACTION_DATA_MAX_LENGTH) throw new Error(`"${path}.buttons[${buttonIndex}].data" must be an object of at most ${PAGE_ACTION_DATA_MAX_LENGTH} characters of JSON`)
+                data = JSON.parse(json)
+              }
+              return { ...action, data }
+            })
+          }
+      }
+    })
+    return { page: { title, blocks } }
+  } catch (error) {
+    return { page: null, error: error.message }
+  }
+}
+
+/**
+ * Find an action on a checked page: a form, a button, or a row action with a row
+ *
+ * @param {PluginPageContent} page
+ * @param {string} actionName
+ * @param {string|null} rowId
+ * @returns {{ type: 'form', form: Object } | { type: 'button', button: Object } | { type: 'row', action: PluginPageAction, rowId: string } | null}
+ */
+function findPageAction(page, actionName, rowId) {
+  for (const block of page.blocks) {
+    if (block.type === 'form' && block.name === actionName) return { type: 'form', form: block }
+    if (block.type === 'buttons') {
+      const button = block.buttons.find((b) => b.name === actionName)
+      if (button) return { type: 'button', button }
+    }
+    if (block.type === 'table') {
+      const action = block.rowActions.find((a) => a.name === actionName)
+      if (action) return typeof rowId === 'string' && block.rows.some((row) => row.id === rowId) ? { type: 'row', action, rowId } : null
+    }
+  }
+  return null
+}
+
 module.exports = {
   PANEL_MAX_ROWS,
   PANEL_MAX_LINKS,
   MAX_METADATA_MATCHES,
   normalizePanel,
   normalizeRouteResponse,
-  normalizeMetadataMatches
+  normalizeMetadataMatches,
+  normalizePage,
+  findPageAction
 }

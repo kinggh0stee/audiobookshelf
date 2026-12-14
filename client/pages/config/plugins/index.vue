@@ -16,6 +16,8 @@
       <div v-if="tab === 'installed'">
         <p v-if="pluginsPath" class="text-sm text-gray-300 mb-1 break-all">{{ $getString('MessagePluginsDirectory', [pluginsPath]) }}</p>
         <p v-if="devPluginsPath" class="text-sm text-gray-300 mb-1 break-all">{{ $getString('MessagePluginsDevDirectory', [devPluginsPath]) }}</p>
+        <p class="text-sm text-gray-300 mb-1">{{ $strings.MessagePluginPermissionsHelp }}</p>
+        <p v-if="hasPermissionModel === false" class="text-sm text-warning border border-warning/50 rounded-md px-3 py-2 my-4">{{ $strings.MessagePluginsNoPermissionModel }}</p>
         <p v-if="loadError" class="text-sm text-error border border-error/50 rounded-md px-3 py-2 my-4 break-words">{{ loadError }}</p>
 
         <div v-if="loading && !plugins.length" class="flex justify-center py-8">
@@ -94,6 +96,8 @@
 </template>
 
 <script>
+import { describePermissions } from '@/plugins/pluginPermissions'
+
 const TABS = ['installed', 'available', 'repositories']
 
 export default {
@@ -109,6 +113,8 @@ export default {
       pluginsPath: null,
       devPluginsPath: null,
       loadError: null,
+      /** null until loaded */
+      hasPermissionModel: null,
       plugins: [],
       loadingCatalog: false,
       catalog: null,
@@ -193,6 +199,7 @@ export default {
         this.pluginsPath = data.pluginsPath
         this.devPluginsPath = data.devPluginsPath || null
         this.loadError = data.loadError || null
+        this.hasPermissionModel = data.hasPermissionModel !== false
         this.plugins = data.plugins || []
       } catch (error) {
         console.error('Failed to load plugins', error)
@@ -254,8 +261,9 @@ export default {
     },
     async enableClick(plugin) {
       if (plugin.status === 'awaitingApproval') {
+        const message = this.$getString(plugin.wasApproved ? 'MessageConfirmEnableChangedPlugin' : 'MessageConfirmEnablePlugin', [plugin.name])
         const confirmed = await this.confirm({
-          message: this.$getString(plugin.wasApproved ? 'MessageConfirmEnableChangedPlugin' : 'MessageConfirmEnablePlugin', [plugin.name]),
+          message: `${message} ${describePermissions(plugin.permissions, plugin.manifest?.config?.formFields, this)}`,
           yesButtonText: this.$strings.ButtonApproveAndEnable
         })
         if (!confirmed) return
@@ -309,14 +317,16 @@ export default {
      */
     async installRelease(catalogPlugin, version, key, buttonText) {
       const installed = catalogPlugin.installed
+      // The permissions shown here are approved with the install. A plugin that needs more waits for approval.
+      const permissions = catalogPlugin.releases.find((release) => release.version === version)?.permissions || null
       const message = installed ? this.$getString('MessageConfirmUpdatePlugin', [catalogPlugin.name, installed.version, version]) : this.$getString('MessageConfirmInstallPlugin', [catalogPlugin.name, version, this.getRepositoryName(catalogPlugin.repositoryId)])
       const confirmed = await this.confirm({
-        message,
+        message: `${message} ${describePermissions(permissions, [], this)}`,
         yesButtonText: buttonText
       })
       if (!confirmed) return
       await this.runChange(key, key.startsWith('catalog:') ? 'install' : 'update', async () => {
-        const data = await this.$axios.$post('/api/plugins/install', { repositoryId: catalogPlugin.repositoryId, pluginId: catalogPlugin.id, version })
+        const data = await this.$axios.$post('/api/plugins/install', { repositoryId: catalogPlugin.repositoryId, pluginId: catalogPlugin.id, version, permissions })
         if (data.message) this.$toast.warning(data.message)
         else this.$toast.success(installed ? this.$strings.ToastPluginUpdated : this.$strings.ToastPluginInstalled)
       })

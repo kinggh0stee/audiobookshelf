@@ -1,6 +1,7 @@
 import CatalogRow from '@/components/plugins/CatalogRow.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Dropdown from '@/components/ui/Dropdown.vue'
+import Permissions from '@/components/plugins/Permissions.vue'
 import Strings from '@/strings/en-us.json'
 
 describe('<PluginsCatalogRow />', () => {
@@ -23,7 +24,8 @@ describe('<PluginsCatalogRow />', () => {
 
   const stubs = {
     'ui-btn': Btn,
-    'ui-dropdown': Dropdown
+    'ui-dropdown': Dropdown,
+    'plugins-permissions': Permissions
   }
 
   const mocks = {
@@ -128,5 +130,18 @@ describe('<PluginsCatalogRow />', () => {
 
     cy.contains('button', 'Install').should('not.exist')
     cy.get('button[aria-haspopup="menu"]').should('exist')
+  })
+
+  it('shows the permissions of the selected version', () => {
+    const permissions = { network: ['api.example.com'], events: [], libraryItems: true, users: false, fullAccess: false }
+    mountRow({ releases: [release('1.1.0', { permissions }), release('1.0.0', { permissions: null })] })
+
+    cy.get('[data-permission]').then(($items) => {
+      expect([...$items].map((item) => item.textContent.replace(/\s+/g, ' ').trim())).to.deep.equal(['language Connect to api.example.com', 'library_books Read library items'])
+    })
+
+    selectVersion('v1.0.0')
+    cy.get('[data-permission]').should('not.exist')
+    cy.contains('The repository does not list the permissions of this version').should('exist')
   })
 })
