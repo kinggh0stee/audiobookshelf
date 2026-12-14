@@ -10,7 +10,7 @@
         <div class="w-full px-4 py-2">
           <p class="text-xs text-gray-400 mb-2">{{ pluginExtension.pluginName }}</p>
           <p v-if="prompt.message" class="text-base mb-4 whitespace-pre-line">{{ prompt.message }}</p>
-          <plugins-form-fields v-if="formFields.length" v-model="formValues" :form-fields="formFields" :id-prefix="`plugin-prompt-${extension.name}`" :disabled="processing" />
+          <plugins-form-fields v-if="formFields.length" ref="formFields" v-model="formValues" :form-fields="formFields" :id-prefix="`plugin-prompt-${extension.name}`" :disabled="processing" />
           <div class="flex px-1 pt-4">
             <ui-btn type="button" @click="show = false">{{ $strings.ButtonCancel }}</ui-btn>
             <div class="grow" />
@@ -24,6 +24,7 @@
 
 <script>
 import pluginExtensionsMixin from '@/mixins/pluginExtensions'
+import { getFormDefaults } from '@/plugins/pluginForms'
 
 /**
  * Prompt shown for plugin extensions that define a "prompt" (a message to confirm and/or form fields)
@@ -32,7 +33,7 @@ export default {
   mixins: [pluginExtensionsMixin],
   props: {
     value: Boolean,
-    /** { pluginId, pluginName, extension } from store getter getPluginExtensions */
+    /** { pluginId, pluginName, extension } from store getter getPluginExtensions, with translated text */
     pluginExtension: {
       type: Object,
       default: () => null
@@ -79,10 +80,14 @@ export default {
   },
   methods: {
     init() {
-      this.formValues = this.getPluginFormDefaults(this.formFields)
+      this.formValues = getFormDefaults(this.formFields)
     },
     async submitForm() {
       if (this.processing) return
+      if (this.$refs.formFields && this.$refs.formFields.validate().length) {
+        this.$toast.error(this.$strings.ToastPluginFormInvalid)
+        return
+      }
       this.processing = true
       const success = await this.runPluginExtensionAction(this.pluginExtension, this.entityId, this.formValues)
       this.processing = false

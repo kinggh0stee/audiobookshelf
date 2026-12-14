@@ -9,6 +9,7 @@ const PluginController = require('../../../server/controllers/PluginController')
 const { validatePluginManifest } = require('../../../server/utils/pluginManifest')
 
 const PLUGIN_ID = 'e6205690-916c-4add-9a2b-2548266996ef'
+const PLUGIN_ID_UNKNOWN = '6d1e2f3a-4b5c-4d6e-8f70-8192a3b4c5d6'
 
 describe('PluginController', () => {
   /** @type {import('../../../server/managers/PluginManager').PluginEntry} */
@@ -85,15 +86,23 @@ describe('PluginController', () => {
     plugin = {
       dirname: 'example',
       path: '/plugins/example',
+      isDev: false,
       manifest,
       module: { init: () => {}, onAction, onConfigSave },
-      instance: await Database.pluginModel.create({ id: PLUGIN_ID, name: 'example', version: '1.0.0', config: null }),
-      error: null
+      instance: await Database.pluginModel.create({ id: PLUGIN_ID, name: 'example', version: '1.0.0', config: null, isEnabled: true, approvedHash: 'a'.repeat(64) }),
+      hash: 'a'.repeat(64),
+      status: 'running',
+      error: null,
+      subscriptions: [],
+      runId: 1,
+      jobTasks: [],
+      runningJobs: new Map(),
+      hookControllers: new Set()
     }
     PluginManager.enabled = true
     PluginManager.pluginsPath = '/plugins'
     PluginManager.loadError = null
-    PluginManager.plugins = [plugin, { dirname: 'broken', path: '/plugins/broken', manifest: null, module: null, instance: null, error: 'manifest.json not found' }]
+    PluginManager.plugins = [plugin, { dirname: 'broken', path: '/plugins/broken', isDev: false, manifest: null, module: null, instance: null, hash: null, status: 'failed', error: 'manifest.json not found', subscriptions: [], runId: 0, jobTasks: [], runningJobs: new Map(), hookControllers: new Set() }]
   })
 
   afterEach(async () => {
@@ -124,7 +133,7 @@ describe('PluginController', () => {
       expect(next.called).to.be.false
     })
 
-    it('should set req.plugin for loaded plugins and 404 otherwise', async () => {
+    it('should set req.plugin for plugins with a manifest and 404 otherwise', async () => {
       const req = { user: adminUser, params: { id: PLUGIN_ID } }
       const next = sinon.spy()
       await PluginController.adminMiddleware(req, makeRes(), next)
@@ -134,6 +143,59 @@ describe('PluginController', () => {
       const res = makeRes()
       await PluginController.adminMiddleware({ user: adminUser, params: { id: 'broken' } }, res, sinon.spy())
       expect(res.statusCode).to.equal(404)
+    })
+  })
+
+  describe('rootMiddleware', () => {
+    it('should only let the root user through', async () => {
+      let res = makeRes()
+      let next = sinon.spy()
+      PluginController.rootMiddleware({ user: adminUser, path: '/plugins/install' }, res, next)
+      expect(res.statusCode).to.equal(403)
+      expect(next.called).to.be.false
+
+      const rootUser = await Database.userModel.create({ username: 'root', pash: 'hash', type: 'root', isActive: true, permissions: Database.userModel.getDefaultPermissionsForUserType('root'), bookmarks: [], extraData: {} })
+      res = makeRes()
+      next = sinon.spy()
+      PluginController.rootMiddleware({ user: rootUser, path: '/plugins/install' }, res, next)
+      expect(next.calledOnce).to.be.true
+    })
+  })
+
+  describe('getExtensions', () => {
+    it('should return the extensions the user can use', async () => {
+      const res = makeRes()
+      await PluginController.getExtensions({ user }, res)
+      expect(res.body.plugins).to.have.length(1)
+      expect(res.body.plugins[0].extensions.map((e) => e.name)).to.deep.equal(['report'])
+    })
+  })
+
+  describe('lifecycle routes', () => {
+    it('should send plugin errors with their status and hide other errors', async () => {
+      sinon.stub(PluginManager, 'enablePlugin').rejects(new PluginManager.PluginError(409, 'The plugin files changed'))
+      let res = makeRes()
+      await PluginController.enable({ user: adminUser, params: { id: PLUGIN_ID }, body: {} }, res)
+      expect(res.statusCode).to.equal(409)
+      expect(res.body).to.equal('The plugin files changed')
+
+      sinon.stub(PluginManager, 'disablePlugin').rejects(new Error('EACCES: /secret/path'))
+      res = makeRes()
+      await PluginController.disable({ user: adminUser, params: { id: PLUGIN_ID } }, res)
+      expect(res.statusCode).to.equal(500)
+      expect(res.body).to.equal('Failed to disable plugin')
+    })
+
+    it('should pass the approved hash to enablePlugin and deleteData to uninstallPlugin', async () => {
+      const enable = sinon.stub(PluginManager, 'enablePlugin').resolves(plugin)
+      await PluginController.enable({ user: adminUser, params: { id: PLUGIN_ID }, body: { hash: 'abc' } }, makeRes())
+      expect(enable.calledWith(PLUGIN_ID, { hash: 'abc' })).to.be.true
+
+      const uninstall = sinon.stub(PluginManager, 'uninstallPlugin').resolves()
+      await PluginController.uninstall({ user: adminUser, params: { id: PLUGIN_ID }, query: { deleteData: '1' } }, makeRes())
+      await PluginController.uninstall({ user: adminUser, params: { id: PLUGIN_ID }, query: {} }, makeRes())
+      expect(uninstall.firstCall.args).to.deep.equal([PLUGIN_ID, { deleteData: true }])
+      expect(uninstall.secondCall.args).to.deep.equal([PLUGIN_ID, { deleteData: false }])
     })
   })
 
@@ -174,6 +236,14 @@ describe('PluginController', () => {
       expect(res.statusCode).to.equal(200)
       expect(res.body.plugin.config).to.deep.equal({ address: 'https://example.com' })
       expect(onConfigSave.calledOnce).to.be.true
+    })
+
+    it('should 504 when the plugin does not answer in time', async () => {
+      sinon.stub(PluginManager, 'hookTimeoutMs').value(20)
+      onConfigSave.returns(new Promise(() => {}))
+      const res = makeRes()
+      await PluginController.updateConfig({ user: adminUser, plugin, body: { config: { address: 'https://example.com' } } }, res)
+      expect(res.statusCode).to.equal(504)
     })
   })
 
@@ -238,6 +308,255 @@ describe('PluginController', () => {
       await PluginController.runAction(makeReq(adminUser, { extension: 'adminOnly', entityId: allowedItemId }), res)
       expect(res.statusCode).to.equal(500)
       expect(res.body).to.equal('Plugin action failed')
+    })
+  })
+  describe('plugin API 1 features', () => {
+    const FEATURE_ID = '0f5c2a4e-3b1d-4c55-9a77-6a0d8f1c2b3e'
+    /** @type {import('../../../server/managers/PluginManager').PluginEntry} */
+    let featurePlugin
+    let hooks
+    let restrictedUser
+    let otherLibrary
+    let seriesId
+    let explicitSeriesId
+    let authorId
+    let episodeId
+
+    const makeReq = (reqUser, body) => ({ user: reqUser, params: { id: FEATURE_ID }, body })
+
+    beforeEach(async () => {
+      const { manifest, errors } = validatePluginManifest({
+        id: FEATURE_ID,
+        name: 'features',
+        version: '1.0.0',
+        apiVersion: 1,
+        userConfig: { formFields: [{ name: 'token', type: 'password', label: 'Token', required: true }] },
+        extensions: [
+          { name: 'info', target: 'item.detail.panel', label: 'Info' },
+          { name: 'seriesAction', target: 'series.actions', label: 'Series action' },
+          { name: 'authorAction', target: 'author.actions', label: 'Author action' },
+          { name: 'libraryAction', target: 'library.toolbar.actions', label: 'Library action' },
+          { name: 'episodeAction', target: 'episode.actions', label: 'Episode action' }
+        ],
+        jobs: [{ name: 'sync', label: 'Sync', schedule: '0 3 * * *' }],
+        routes: [
+          { method: 'GET', path: '/items/:itemId', access: 'user' },
+          { method: 'POST', path: '/admin', access: 'admin' }
+        ]
+      })
+      expect(errors).to.deep.equal([])
+      hooks = {
+        init: () => {},
+        onAction: sinon.stub().resolves({ message: 'Done' }),
+        onPanel: sinon.stub().resolves({ title: 'Info', text: 'Hello' }),
+        onJob: sinon.stub().resolves({ message: 'Synced' }),
+        onRequest: sinon.stub().resolves({ status: 200, body: { ok: true } }),
+        onUserConfigSave: sinon.stub().resolves()
+      }
+      featurePlugin = {
+        dirname: 'features',
+        path: '/plugins/features',
+        isDev: false,
+        manifest,
+        module: hooks,
+        instance: await Database.pluginModel.create({ id: FEATURE_ID, name: 'features', version: '1.0.0', isEnabled: true, approvedHash: 'b'.repeat(64) }),
+        hash: 'b'.repeat(64),
+        status: 'running',
+        error: null,
+        subscriptions: [],
+        runId: 1,
+        jobTasks: [],
+        runningJobs: new Map(),
+        hookControllers: new Set()
+      }
+      PluginManager.plugins.push(featurePlugin)
+
+      const library = await Database.libraryModel.findOne({ where: { name: 'Test Library' } })
+      otherLibrary = await Database.libraryModel.create({ name: 'Podcasts', mediaType: 'podcast' })
+      const otherFolder = await Database.libraryFolderModel.create({ path: '/podcasts', libraryId: otherLibrary.id })
+      const permissions = { ...Database.userModel.getDefaultPermissionsForUserType('user'), accessAllLibraries: false, librariesAccessible: [library.id], accessExplicitContent: false }
+      restrictedUser = await Database.userModel.create({ username: 'restricted', pash: 'hash', type: 'user', isActive: true, permissions, bookmarks: [], extraData: {} })
+
+      const allowedBookId = (await Database.libraryItemModel.findByPk(allowedItemId)).mediaId
+      const explicitBookId = (await Database.libraryItemModel.findByPk(explicitItemId)).mediaId
+      const series = await Database.seriesModel.create({ name: 'Saga', libraryId: library.id })
+      await Database.bookSeriesModel.create({ bookId: allowedBookId, seriesId: series.id, sequence: '1' })
+      seriesId = series.id
+      const explicitSeries = await Database.seriesModel.create({ name: 'Explicit saga', libraryId: library.id })
+      await Database.bookSeriesModel.create({ bookId: explicitBookId, seriesId: explicitSeries.id, sequence: '1' })
+      explicitSeriesId = explicitSeries.id
+      authorId = (await Database.authorModel.create({ name: 'Writer', libraryId: library.id })).id
+
+      const podcast = await Database.podcastModel.create({ title: 'Podcast', explicit: false, tags: [], genres: [] })
+      await Database.libraryItemModel.create({ path: '/podcasts/podcast', isFile: false, libraryFiles: [], mediaId: podcast.id, mediaType: 'podcast', libraryId: otherLibrary.id, libraryFolderId: otherFolder.id })
+      const audioFile = { ino: '1', duration: 60, metadata: { filename: 'ep.mp3', path: '/podcasts/podcast/ep.mp3', size: 10 } }
+      episodeId = (await Database.podcastEpisodeModel.create({ title: 'Episode', podcastId: podcast.id, audioFile, chapters: [], extraData: {} })).id
+    })
+
+    describe('runAction on other targets', () => {
+      it('should pass the series and the ids of its books the user can access', async () => {
+        const res = makeRes()
+        await PluginController.runAction(makeReq(user, { extension: 'seriesAction', entityId: seriesId }), res)
+        expect(res.statusCode).to.equal(200)
+        const [context, actionName, target] = hooks.onAction.firstCall.args
+        expect([actionName, target]).to.deep.equal(['seriesAction', 'series.actions'])
+        expect(context.series).to.include({ id: seriesId, name: 'Saga' })
+        expect(context.libraryItemIds).to.deep.equal([allowedItemId])
+        expect(context.libraryItem).to.be.null
+        expect(context.user).to.deep.equal({ id: user.id, username: 'user', type: 'user' })
+
+        // A series with only books the user cannot access is not found
+        const notFound = makeRes()
+        await PluginController.runAction(makeReq(user, { extension: 'seriesAction', entityId: explicitSeriesId }), notFound)
+        expect(notFound.statusCode).to.equal(404)
+      })
+
+      it('should pass authors and libraries the user can access', async () => {
+        let res = makeRes()
+        await PluginController.runAction(makeReq(restrictedUser, { extension: 'authorAction', entityId: authorId }), res)
+        expect(res.statusCode).to.equal(200)
+        expect(hooks.onAction.lastCall.args[0].author).to.include({ id: authorId, name: 'Writer' })
+
+        const library = await Database.libraryModel.findOne({ where: { name: 'Test Library' } })
+        res = makeRes()
+        await PluginController.runAction(makeReq(restrictedUser, { extension: 'libraryAction', entityId: library.id }), res)
+        expect(res.statusCode).to.equal(200)
+        expect(hooks.onAction.lastCall.args[0].library).to.include({ id: library.id, name: 'Test Library' })
+        expect(hooks.onAction.lastCall.args[0].library.folders).to.have.length(1)
+
+        res = makeRes()
+        await PluginController.runAction(makeReq(restrictedUser, { extension: 'libraryAction', entityId: otherLibrary.id }), res)
+        expect(res.statusCode).to.equal(404)
+      })
+
+      it('should pass the podcast episode and its library item', async () => {
+        let res = makeRes()
+        await PluginController.runAction(makeReq(user, { extension: 'episodeAction', entityId: episodeId }), res)
+        expect(res.statusCode).to.equal(200)
+        const [context] = hooks.onAction.lastCall.args
+        expect(context.episode).to.include({ id: episodeId, title: 'Episode' })
+        expect(context.libraryItem.media.metadata.title).to.equal('Podcast')
+
+        res = makeRes()
+        await PluginController.runAction(makeReq(restrictedUser, { extension: 'episodeAction', entityId: episodeId }), res)
+        expect(res.statusCode).to.equal(404)
+        res = makeRes()
+        await PluginController.runAction(makeReq(user, { extension: 'episodeAction', entityId: 'missing' }), res)
+        expect(res.statusCode).to.equal(404)
+      })
+
+      it('should not run panels as actions', async () => {
+        const res = makeRes()
+        await PluginController.runAction(makeReq(user, { extension: 'info', entityId: allowedItemId }), res)
+        expect(res.statusCode).to.equal(404)
+        expect(hooks.onAction.called).to.be.false
+      })
+    })
+
+    describe('getPanel', () => {
+      const makePanelReq = (reqUser, extension, entityId) => ({ user: reqUser, params: { id: FEATURE_ID, extension }, query: { entityId } })
+
+      it('should return the panel for an item the user can access', async () => {
+        let res = makeRes()
+        await PluginController.getPanel(makePanelReq(user, 'info', allowedItemId), res)
+        expect(res.statusCode).to.equal(200)
+        expect(res.body).to.deep.equal({ panel: { title: 'Info', text: 'Hello', rows: [], links: [] } })
+        expect(hooks.onPanel.firstCall.args[0].libraryItem.id).to.equal(allowedItemId)
+
+        res = makeRes()
+        await PluginController.getPanel(makePanelReq(user, 'info', explicitItemId), res)
+        expect(res.statusCode).to.equal(403)
+        res = makeRes()
+        await PluginController.getPanel(makePanelReq(user, 'seriesAction', seriesId), res)
+        expect(res.statusCode).to.equal(404)
+        expect(hooks.onPanel.calledOnce).to.be.true
+      })
+    })
+
+    describe('handleRoute', () => {
+      const makeRouteReq = (reqUser, method, path, extra = {}) => ({ user: reqUser, method, path: `/plugins/${FEATURE_ID}/routes${path}`, headers: { authorization: 'Bearer secret', cookie: 'c=1', 'x-event': 'test' }, query: {}, body: {}, ...extra })
+
+      it('should call onRequest with the request and send its response', async () => {
+        const res = makeRes()
+        res.type = sinon.spy(() => res)
+        await PluginController.handleRoute(makeRouteReq(user, 'GET', '/items/abc', { query: { full: '1' } }), res)
+        expect(res.statusCode).to.equal(200)
+        expect(res.type.calledWith('application/json')).to.be.true
+        expect(res.body).to.equal('{"ok":true}')
+
+        const [context, request] = hooks.onRequest.firstCall.args
+        expect(context.user.username).to.equal('user')
+        expect(request).to.deep.equal({ method: 'GET', path: '/items/abc', route: '/items/:itemId', params: { itemId: 'abc' }, query: { full: '1' }, body: {}, headers: { 'x-event': 'test' } })
+      })
+
+      it('should 404 for unknown routes and 403 for routes the user cannot call', async () => {
+        let res = makeRes()
+        await PluginController.handleRoute(makeRouteReq(user, 'GET', '/nope'), res)
+        expect(res.statusCode).to.equal(404)
+        res = makeRes()
+        await PluginController.handleRoute({ ...makeRouteReq(user, 'GET', '/items/abc'), path: `/plugins/${PLUGIN_ID_UNKNOWN}/routes/items/abc` }, res)
+        expect(res.statusCode).to.equal(404)
+        res = makeRes()
+        await PluginController.handleRoute(makeRouteReq(user, 'POST', '/admin'), res)
+        expect(res.statusCode).to.equal(403)
+        expect(hooks.onRequest.called).to.be.false
+
+        hooks.onRequest.resolves(undefined)
+        res = makeRes()
+        await PluginController.handleRoute(makeRouteReq(adminUser, 'POST', '/admin'), res)
+        expect(res.statusCode).to.equal(204)
+      })
+    })
+
+    describe('runJob', () => {
+      it('should start the job and answer before it finishes', async () => {
+        let finish = null
+        hooks.onJob.returns(new Promise((resolve) => (finish = resolve)))
+        let res = makeRes()
+        await PluginController.runJob({ user: adminUser, plugin: featurePlugin, params: { id: FEATURE_ID, jobName: 'sync' } }, res)
+        expect(res.statusCode).to.equal(202)
+        expect(res.body.job).to.include({ name: 'sync', isRunning: true })
+
+        res = makeRes()
+        await PluginController.runJob({ user: adminUser, plugin: featurePlugin, params: { id: FEATURE_ID, jobName: 'sync' } }, res)
+        expect(res.statusCode).to.equal(409)
+        res = makeRes()
+        await PluginController.runJob({ user: adminUser, plugin: featurePlugin, params: { id: FEATURE_ID, jobName: 'other' } }, res)
+        expect(res.statusCode).to.equal(404)
+
+        finish({ message: 'Synced' })
+        for (let i = 0; i < 100 && featurePlugin.runningJobs.size; i++) await new Promise((resolve) => setTimeout(resolve, 5))
+        expect(PluginManager.getJobJSON(featurePlugin, featurePlugin.manifest.jobs[0]).lastRun).to.include({ success: true, message: 'Synced', trigger: 'manual' })
+      })
+    })
+
+    describe('settings for users', () => {
+      it("should save the user's settings without returning passwords", async () => {
+        let res = makeRes()
+        await PluginController.updateUserConfig(makeReq(user, { config: {} }), res)
+        expect(res.statusCode).to.equal(400)
+        expect(res.body).to.equal('"Token" is required')
+
+        res = makeRes()
+        await PluginController.updateUserConfig(makeReq(user, { config: { token: 'secret' } }), res)
+        expect(res.statusCode).to.equal(200)
+        expect(res.body.plugin).to.include({ id: FEATURE_ID, name: 'features' })
+        expect(res.body.plugin.config).to.deep.equal({})
+        expect(res.body.plugin.secretsSet).to.deep.equal(['token'])
+
+        res = makeRes()
+        await PluginController.getUserSettings({ user }, res)
+        expect(res.body.plugins.map((p) => [p.id, p.secretsSet])).to.deep.equal([[FEATURE_ID, ['token']]])
+        res = makeRes()
+        await PluginController.getUserSettings({ user: adminUser }, res)
+        expect(res.body.plugins.map((p) => [p.id, p.secretsSet])).to.deep.equal([[FEATURE_ID, []]])
+      })
+
+      it('should 404 for plugins without settings for users', async () => {
+        const res = makeRes()
+        await PluginController.updateUserConfig({ user, params: { id: PLUGIN_ID }, body: { config: {} } }, res)
+        expect(res.statusCode).to.equal(404)
+      })
     })
   })
 })

@@ -1,7 +1,7 @@
 const { Request, Response, NextFunction } = require('express')
 const Logger = require('../Logger')
-const Database = require('../Database')
 const PluginManager = require('../managers/PluginManager')
+const PluginRepositoryManager = require('../managers/PluginRepositoryManager')
 
 /**
  * @typedef RequestUserObject
@@ -15,12 +15,55 @@ const PluginManager = require('../managers/PluginManager')
  * @typedef {RequestWithUser & RequestPluginObject} RequestWithPlugin
  */
 
+/**
+ * Send a PluginError as its HTTP status, anything else as a 500
+ *
+ * @param {Response} res
+ * @param {Error & { status?: number }} error
+ * @param {string} action for the log
+ */
+function sendError(res, error, action) {
+  if (error instanceof PluginManager.PluginError) {
+    return res.status(error.status).send(error.message)
+  }
+  Logger.error(`[PluginController] Failed to ${action}`, error)
+  res.status(500).send(`Failed to ${action}`)
+}
+
+/**
+ * Find a running plugin and one of its extensions that the user can use
+ *
+ * @param {RequestWithUser} req
+ * @param {Response} res
+ * @param {string} extensionName
+ * @param {boolean} isPanel find a panel extension, otherwise an action extension
+ * @returns {{ plugin: import('../managers/PluginManager').PluginEntry, extension: import('../utils/pluginManifest').PluginExtension }|null} null after sending an error
+ */
+function findExtension(req, res, extensionName, isPanel) {
+  const plugin = PluginManager.getLoadedPlugin(req.params.id)
+  if (!plugin) {
+    res.sendStatus(404)
+    return null
+  }
+  const extension = typeof extensionName === 'string' ? PluginManager.getExtension(plugin, extensionName) : null
+  if (!extension || PluginManager.isPanelExtension(extension) !== isPanel) {
+    res.status(404).send('Plugin extension not found')
+    return null
+  }
+  if (!PluginManager.checkUserCanUseExtension(req.user, extension)) {
+    Logger.warn(`[PluginController] User "${req.user.username}" attempted to use plugin extension "${extension.name}" restricted to ${extension.restrictToAccountTypes.join(', ')}`)
+    res.sendStatus(403)
+    return null
+  }
+  return { plugin, extension }
+}
+
 class PluginController {
   constructor() {}
 
   /**
    * GET: /api/plugins
-   * All plugins found in the plugins directory, including ones that failed to load
+   * All plugins found in the plugins directories, including ones that are not running
    *
    * @param {RequestWithUser} req
    * @param {Response} res
@@ -28,7 +71,9 @@ class PluginController {
   async getAll(req, res) {
     res.json({
       pluginsPath: PluginManager.pluginsPath,
+      devPluginsPath: PluginManager.devPluginsPath,
       loadError: PluginManager.loadError,
+      events: PluginManager.eventNames,
       plugins: PluginManager.plugins.map((plugin) => PluginManager.toJSONForAdmin(plugin))
     })
   }
@@ -44,6 +89,62 @@ class PluginController {
   }
 
   /**
+   * GET: /api/plugins/extensions?lang=de
+   * Plugin extensions the user can use, with the plugins' strings in the language of the client (lang).
+   * Clients load them again when they get the "plugins_updated" socket event.
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async getExtensions(req, res) {
+    res.json({
+      plugins: PluginManager.getPluginsForUser(req.user, { language: typeof req.query?.lang === 'string' ? req.query.lang : null })
+    })
+  }
+
+  /**
+   * GET: /api/plugins/user-settings
+   * The user's settings for the running plugins that have settings for users. Password values are left out.
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async getUserSettings(req, res) {
+    res.json({
+      plugins: await PluginManager.getUserSettings(req.user)
+    })
+  }
+
+  /**
+   * POST: /api/plugins/:id/user-config
+   * Save the user's own settings for a running plugin.
+   * Body: { config: Object }
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async updateUserConfig(req, res) {
+    const plugin = PluginManager.getLoadedPlugin(req.params.id)
+    if (!plugin?.manifest.userConfig) return res.sendStatus(404)
+
+    const result = await PluginManager.saveUserConfig(plugin, req.user, req.body?.config)
+    if (result.errors?.length) {
+      return res.status(400).send(result.errors.join('\n'))
+    }
+    if (!result.success) {
+      if (result.timedOut) return res.status(504).send('The plugin took too long to save your settings')
+      if (result.threw) return res.status(500).send('Plugin failed to save your settings')
+      return res.status(400).send(result.message || 'Plugin rejected your settings')
+    }
+
+    const settings = (await PluginManager.getUserSettings(req.user)).find((p) => p.id === plugin.manifest.id) || null
+    res.json({
+      message: result.message,
+      plugin: settings
+    })
+  }
+
+  /**
    * POST: /api/plugins/:id/config
    * Body: { config: Object }
    *
@@ -56,6 +157,7 @@ class PluginController {
       return res.status(400).send(result.errors.join('\n'))
     }
     if (!result.success) {
+      if (result.timedOut) return res.status(504).send('The plugin took too long to save its settings')
       if (result.threw) return res.status(500).send('Plugin failed to save config')
       return res.status(400).send(result.message || 'Plugin rejected config')
     }
@@ -69,48 +171,34 @@ class PluginController {
   /**
    * POST: /api/plugins/:id/action
    * Run a plugin extension action. Available to all users unless the extension restricts account types.
-   * Body: { extension: string, entityId?: string, data?: Object }
+   * Body: { extension: string, entityId: string, data?: Object }
    *
-   * For "item.detail.actions" extensions entityId is the library item id,
-   * the user must have access to the library item.
+   * entityId is the id of what the action is used on: the library item for "item.*" targets,
+   * the podcast episode for "episode.actions", the library for "library.toolbar.actions",
+   * the series for "series.actions" and the author for "author.actions". The user must have access to it.
    *
    * @param {RequestWithUser} req
    * @param {Response} res
    */
   async runAction(req, res) {
-    const plugin = PluginManager.getLoadedPlugin(req.params.id)
-    if (!plugin) return res.sendStatus(404)
-
     const { extension: extensionName, entityId, data } = req.body || {}
-    const extension = typeof extensionName === 'string' ? PluginManager.getExtension(plugin, extensionName) : null
-    if (!extension) {
-      return res.status(404).send('Plugin extension not found')
+    const found = findExtension(req, res, extensionName, false)
+    if (!found) return
+    const { plugin, extension } = found
+
+    let entity = null
+    try {
+      entity = await PluginManager.getExtensionEntity(req.user, extension, entityId)
+    } catch (error) {
+      return sendError(res, error, 'find what the plugin action is for')
     }
 
-    if (!PluginManager.checkUserCanUseExtension(req.user, extension)) {
-      Logger.warn(`[PluginController] User "${req.user.username}" attempted to use plugin extension "${extension.name}" restricted to ${extension.restrictToAccountTypes.join(', ')}`)
-      return res.sendStatus(403)
-    }
-
-    /** @type {import('../managers/PluginManager').PluginActionContextProps} */
-    const actionContext = { user: req.user }
-    if (extension.target.startsWith('item.')) {
-      if (typeof entityId !== 'string' || !entityId) {
-        return res.status(400).send('entityId is required')
-      }
-      const libraryItem = await Database.libraryItemModel.getExpandedById(entityId)
-      if (!libraryItem?.media) return res.sendStatus(404)
-      if (!req.user.checkCanAccessLibraryItem(libraryItem)) {
-        return res.sendStatus(403)
-      }
-      actionContext.libraryItem = libraryItem
-    }
-
-    const result = await PluginManager.runAction(plugin, extension, actionContext, data)
+    const result = await PluginManager.runAction(plugin, extension, { user: req.user, ...entity.models }, data, entity.json)
     if (result.errors?.length) {
       return res.status(400).send(result.errors.join('\n'))
     }
     if (!result.success) {
+      if (result.timedOut) return res.status(504).send('The plugin took too long to respond')
       if (result.threw) return res.status(500).send('Plugin action failed')
       return res.status(400).send(result.message || 'Plugin action failed')
     }
@@ -118,6 +206,264 @@ class PluginController {
     res.json({
       message: result.message
     })
+  }
+
+  /**
+   * GET: /api/plugins/:id/panels/:extension?entityId=
+   * Content of an item page panel. entityId is the library item id, the user must have access to it.
+   * Responds with { panel: null } when the plugin has nothing to show.
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async getPanel(req, res) {
+    const found = findExtension(req, res, req.params.extension, true)
+    if (!found) return
+    const { plugin, extension } = found
+
+    let entity = null
+    try {
+      entity = await PluginManager.getExtensionEntity(req.user, extension, req.query.entityId)
+    } catch (error) {
+      return sendError(res, error, 'find what the plugin panel is for')
+    }
+
+    const result = await PluginManager.getPanel(plugin, extension, req.user, entity.json)
+    if (result.error) return res.status(result.status).send(result.error)
+    res.json({ panel: result.panel })
+  }
+
+  /**
+   * POST: /api/plugins/:id/jobs/:jobName/run
+   * Run a scheduled job now. Responds once the job has started, with the job and its state.
+   * Admins get a "plugin_job_updated" socket event when it finishes.
+   *
+   * @param {RequestWithPlugin} req
+   * @param {Response} res
+   */
+  async runJob(req, res) {
+    try {
+      const finished = PluginManager.startJob(req.plugin, req.params.jobName, { trigger: 'manual', user: req.user })
+      // Failures are logged and saved as the job's last run
+      finished.catch(() => {})
+      const job = req.plugin.manifest.jobs.find((j) => j.name === req.params.jobName)
+      res.status(202).json({ job: PluginManager.getJobJSON(req.plugin, job) })
+    } catch (error) {
+      sendError(res, error, 'run plugin job')
+    }
+  }
+
+  /**
+   * ALL: /api/plugins/:id/routes/*
+   * API routes of plugins, from the "routes" in their manifest. Each route says who can call it:
+   * any user, admins or the root user. Clients like Home Assistant or n8n can call them with an API key.
+   * The plugin's onRequest hook returns the status and the JSON body of the response.
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async handleRoute(req, res) {
+    const match = /^\/plugins\/([^/]+)\/routes(\/.*)?$/.exec(req.path)
+    const plugin = match ? PluginManager.getLoadedPlugin(match[1]) : null
+    if (!plugin) return res.sendStatus(404)
+
+    const path = match[2] || '/'
+    const found = PluginManager.matchRoute(plugin, req.method, path)
+    if (!found) return res.status(404).send('Plugin route not found')
+    const { route, params } = found
+    if (!PluginManager.checkUserCanUseRoute(req.user, route)) {
+      Logger.warn(`[PluginController] User "${req.user.username}" attempted to use plugin route ${route.method} ${route.path} of "${plugin.manifest.name}" that needs ${route.access}`)
+      return res.sendStatus(403)
+    }
+
+    /** @type {Object<string, string>} */
+    const headers = {}
+    for (const [name, value] of Object.entries(req.headers)) {
+      if (name === 'authorization' || name === 'cookie' || typeof value !== 'string') continue
+      headers[name] = value
+    }
+    /** @type {import('../managers/PluginManager').PluginRouteRequest} */
+    const request = {
+      method: req.method,
+      path,
+      route: route.path,
+      params,
+      query: JSON.parse(JSON.stringify(req.query || {})),
+      body: req.body === undefined ? null : JSON.parse(JSON.stringify(req.body)),
+      headers
+    }
+    const result = await PluginManager.handleRequest(plugin, route, req.user, request)
+    if (result.error) return res.status(result.status).send(result.error)
+    if (result.json === null) return res.sendStatus(result.status)
+    res.status(result.status).type('application/json').send(result.json)
+  }
+
+  /**
+   * POST: /api/plugins/:id/enable
+   * Approve the plugin files (if new or changed) and start the plugin. Root only.
+   * Body: { hash?: string } the hash of the files shown to the user, needed to approve them
+   *
+   * @param {RequestWithPlugin} req
+   * @param {Response} res
+   */
+  async enable(req, res) {
+    try {
+      const plugin = await PluginManager.enablePlugin(req.params.id, { hash: req.body?.hash ?? null })
+      res.json({ plugin: PluginManager.toJSONForAdmin(plugin) })
+    } catch (error) {
+      sendError(res, error, 'enable plugin')
+    }
+  }
+
+  /**
+   * POST: /api/plugins/:id/disable
+   * Root only
+   *
+   * @param {RequestWithPlugin} req
+   * @param {Response} res
+   */
+  async disable(req, res) {
+    try {
+      const plugin = await PluginManager.disablePlugin(req.params.id)
+      res.json({ plugin: PluginManager.toJSONForAdmin(plugin) })
+    } catch (error) {
+      sendError(res, error, 'disable plugin')
+    }
+  }
+
+  /**
+   * POST: /api/plugins/:id/reload
+   * Stop the plugin, read its files again and start it if it is approved and enabled. Root only
+   *
+   * @param {RequestWithPlugin} req
+   * @param {Response} res
+   */
+  async reload(req, res) {
+    try {
+      const plugin = await PluginManager.reloadPlugin(req.params.id)
+      res.json({ plugin: PluginManager.toJSONForAdmin(plugin) })
+    } catch (error) {
+      sendError(res, error, 'reload plugin')
+    }
+  }
+
+  /**
+   * DELETE: /api/plugins/:id?deleteData=1
+   * Stop the plugin and delete its folder. With deleteData its settings and storage are deleted too. Root only
+   *
+   * @param {RequestWithPlugin} req
+   * @param {Response} res
+   */
+  async uninstall(req, res) {
+    try {
+      await PluginManager.uninstallPlugin(req.params.id, { deleteData: req.query.deleteData === '1' })
+      res.sendStatus(200)
+    } catch (error) {
+      sendError(res, error, 'uninstall plugin')
+    }
+  }
+
+  /**
+   * POST: /api/plugins/reload
+   * Stop all plugins and read the plugin folders again. Root only
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async reloadAll(req, res) {
+    try {
+      await PluginManager.reloadAll()
+      res.json({
+        loadError: PluginManager.loadError,
+        plugins: PluginManager.plugins.map((plugin) => PluginManager.toJSONForAdmin(plugin))
+      })
+    } catch (error) {
+      sendError(res, error, 'reload plugins')
+    }
+  }
+
+  /**
+   * GET: /api/plugins/repositories
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async getRepositories(req, res) {
+    res.json({
+      repositories: await PluginRepositoryManager.getRepositoriesJSON()
+    })
+  }
+
+  /**
+   * POST: /api/plugins/repositories
+   * Body: { url: string } URL of the repository index. Root only
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async addRepository(req, res) {
+    try {
+      await PluginRepositoryManager.addRepository(req.body?.url)
+      res.json({
+        repositories: await PluginRepositoryManager.getRepositoriesJSON()
+      })
+    } catch (error) {
+      sendError(res, error, 'add plugin repository')
+    }
+  }
+
+  /**
+   * DELETE: /api/plugins/repositories/:repositoryId
+   * Root only
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async removeRepository(req, res) {
+    try {
+      await PluginRepositoryManager.removeRepository(req.params.repositoryId)
+      res.json({
+        repositories: await PluginRepositoryManager.getRepositoriesJSON()
+      })
+    } catch (error) {
+      sendError(res, error, 'remove plugin repository')
+    }
+  }
+
+  /**
+   * GET: /api/plugins/catalog?refresh=1
+   * Plugins in all repositories
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async getCatalog(req, res) {
+    try {
+      res.json(await PluginRepositoryManager.getCatalog({ refresh: req.query.refresh === '1' }))
+    } catch (error) {
+      sendError(res, error, 'load plugin catalog')
+    }
+  }
+
+  /**
+   * POST: /api/plugins/install
+   * Body: { repositoryId: string, pluginId: string, version?: string }
+   * Download a plugin from a repository, install or update it, approve it and start it. Root only
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async install(req, res) {
+    const { repositoryId, pluginId, version } = req.body || {}
+    try {
+      const { plugin, message } = await PluginRepositoryManager.installPlugin({ repositoryId, pluginId, version: version ?? null })
+      res.json({
+        message,
+        plugin: PluginManager.toJSONForAdmin(plugin)
+      })
+    } catch (error) {
+      sendError(res, error, 'install plugin')
+    }
   }
 
   /**
@@ -136,7 +482,7 @@ class PluginController {
 
   /**
    * Middleware that requires admin or up.
-   * If id param then add req.plugin (must be loaded)
+   * If id param then add req.plugin (a plugin with a valid manifest, running or not)
    *
    * @param {RequestWithUser} req
    * @param {Response} res
@@ -149,12 +495,28 @@ class PluginController {
     }
 
     if (req.params.id) {
-      req.plugin = PluginManager.getLoadedPlugin(req.params.id)
+      req.plugin = PluginManager.getPlugin(req.params.id)
       if (!req.plugin) {
         return res.sendStatus(404)
       }
     }
 
+    next()
+  }
+
+  /**
+   * Middleware that requires the root user. Installing, approving, enabling and removing plugins
+   * decides what code runs on the server, so only root can do it.
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   * @param {NextFunction} next
+   */
+  rootMiddleware(req, res, next) {
+    if (!req.user.isRoot) {
+      Logger.warn(`[PluginController] Non-root user "${req.user.username}" attempted access route "${req.path}"`)
+      return res.sendStatus(403)
+    }
     next()
   }
 }

@@ -213,6 +213,24 @@ class BookFinder {
     }
   }
 
+  /**
+   * Search a metadata provider of a plugin
+   *
+   * @param {string} title
+   * @param {string} author
+   * @param {string} isbn
+   * @param {string} asin
+   * @param {string} providerSlug plugin-{pluginId}-{providerName}
+   * @returns {Promise<Object[]>}
+   */
+  async getPluginProviderResults(title, author, isbn, asin, providerSlug) {
+    // Required here because PluginManager loads modules that load BookFinder
+    const PluginManager = require('../managers/PluginManager')
+    const books = await PluginManager.searchMetadata(providerSlug, { title, author, isbn, asin }, { timeoutMs: this.#providerResponseTimeout })
+    if (this.verbose) Logger.debug(`Plugin provider '${providerSlug}' Search Results: ${books.length || 0}`)
+    return books
+  }
+
   static TitleCandidates = class {
     constructor(cleanAuthor) {
       this.candidates = new Set()
@@ -381,6 +399,10 @@ class BookFinder {
     // Custom providers are assumed to be correct
     if (provider.startsWith('custom-')) {
       return this.getCustomProviderResults(title, author, isbn, provider)
+    }
+    // Plugin providers too
+    if (provider.startsWith('plugin-')) {
+      return this.getPluginProviderResults(title, author, isbn, asin, provider)
     }
 
     if (!title) return books

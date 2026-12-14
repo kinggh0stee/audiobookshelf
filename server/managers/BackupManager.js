@@ -258,10 +258,8 @@ class BackupManager {
     // Reset api cache, set hooks again
     await apiCacheManager.reset()
 
-    // Reconnecting the db removed any model hooks that plugins added in init
-    if (PluginManager.loadedPlugins.length) {
-      Logger.warn(`[BackupManager] Restart the server so plugins run init again with the restored database`)
-    }
+    // Start plugins again with the restored database: their records changed, and reconnecting removed model hooks they added
+    await PluginManager.reloadAll()
 
     // Clear metadata cache
     await CacheManager.purgeAll()

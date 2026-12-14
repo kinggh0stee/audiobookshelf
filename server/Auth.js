@@ -5,6 +5,7 @@ const ExtractJwt = require('passport-jwt').ExtractJwt
 
 const Database = require('./Database')
 const Logger = require('./Logger')
+const ServerEvents = require('./ServerEvents')
 const TokenManager = require('./auth/TokenManager')
 const LocalAuthStrategy = require('./auth/LocalAuthStrategy')
 const OidcAuthStrategy = require('./auth/OidcAuthStrategy')
@@ -317,6 +318,7 @@ class Auth {
       this.tokenManager.setRefreshTokenCookie(req, res, refreshToken)
     }
 
+    ServerEvents.emit('user.login', () => ({ user: { id: req.user.id, username: req.user.username, type: req.user.type } }))
     return userResponse
   }
 

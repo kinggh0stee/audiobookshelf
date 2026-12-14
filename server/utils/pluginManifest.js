@@ -1,74 +1,155 @@
 const semver = require('semver')
+const cron = require('../libs/nodeCron')
 
 /**
  * Validation for plugin manifest.json files and for the form values
- * submitted through a plugin's config page or an extension prompt.
+ * submitted through a plugin's config page, a user's plugin settings or an extension prompt.
  *
  * Validated manifests are normalized: only known keys are kept and optional
  * keys are filled in, so the rest of the server (and the web client) can rely
- * on their shape.
+ * on their shape. Optional keys added with plugin API version 1 (translation keys,
+ * form field rules) are only present when the manifest sets them.
  *
  * @see docs/plugins/README.md
  */
 
 const PLUGIN_ID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const KEY_REGEX = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
+/** Keys of translated strings in "localization" */
+const TRANSLATION_KEY_REGEX = /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/
+/** Language codes as used by the web client, e.g. "de" or "en-us" */
+const LANGUAGE_CODE_REGEX = /^[a-z]{2,3}(-[a-z0-9]{2,8}){0,2}$/
+/** Ids of libraries and users picked in library and user fields */
+const ENTITY_ID_REGEX = /^[A-Za-z0-9_-]{1,100}$/
+/** A route path: "/" or segments of letters, numbers, "-", "_", "." and "~", or ":name" parameters */
+const ROUTE_PATH_REGEX = /^(\/([A-Za-z0-9_.~-]+|:[A-Za-z][A-Za-z0-9_]{0,63}))+$|^\/$/
 
-const FORM_FIELD_TYPES = ['text', 'textarea', 'password', 'number', 'checkbox', 'select']
+const FORM_FIELD_TYPES = ['text', 'textarea', 'password', 'number', 'checkbox', 'select', 'library', 'user', 'tags', 'section']
 const TEXT_FIELD_TYPES = ['text', 'textarea', 'password']
+/** Field types that can set "multiple": true to pick more than one value */
+const MULTIPLE_FIELD_TYPES = ['select', 'library', 'user']
 /** Text values can be at most this long unless the field sets maxLength */
 const DEFAULT_TEXT_MAX_LENGTH = 10000
 /** Highest maxLength a field can set */
 const TEXT_MAX_LENGTH_LIMIT = 100000
-const EXTENSION_TARGETS = ['item.detail.actions']
+/** Fields with more than one value (tags and "multiple") can have this many values unless the field sets maxItems */
+const DEFAULT_MAX_ITEMS = 100
+const MAX_ITEMS_LIMIT = 1000
+const TAG_MAX_LENGTH = 200
+
+const EXTENSION_TARGETS = ['item.detail.actions', 'item.card.actions', 'item.detail.panel', 'episode.actions', 'library.toolbar.actions', 'series.actions', 'author.actions']
+/** Targets that plugins without "apiVersion": 1 can use */
+const API_V0_EXTENSION_TARGETS = ['item.detail.actions']
+/** Targets that show content from the plugin instead of running an action */
+const PANEL_EXTENSION_TARGETS = ['item.detail.panel']
 const ACCOUNT_TYPES = ['root', 'admin', 'user', 'guest']
+const ROUTE_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
+/** Who can call a plugin route */
+const ROUTE_ACCESS = ['user', 'admin', 'root']
+const METADATA_PROVIDER_MEDIA_TYPES = ['book']
+
+const MAX_JOBS = 20
+const MAX_ROUTES = 50
+const MAX_METADATA_PROVIDERS = 10
+/** The "localization" object can be at most this many characters of JSON */
+const LOCALIZATION_MAX_LENGTH = 256 * 1024
+
+/**
+ * Plugin API versions this server can run. A manifest without "apiVersion" is version 0,
+ * the API from discussion #3744, where hooks get server internals.
+ */
+const SUPPORTED_API_VERSIONS = [0, 1]
 
 /**
  * @typedef PluginFormFieldOption
  * @property {string} value
  * @property {string} label
+ * @property {string} [labelKey]
+ *
+ * @typedef PluginFormFieldCondition Show the field only when another field has one of these values
+ * @property {string} field name of an earlier field in the same form
+ * @property {(string|number|boolean)[]} equals
  *
  * @typedef PluginFormField
- * @property {string} name
- * @property {'text'|'textarea'|'password'|'number'|'checkbox'|'select'} type
+ * @property {string} [name] every field but sections
+ * @property {'text'|'textarea'|'password'|'number'|'checkbox'|'select'|'library'|'user'|'tags'|'section'} type
  * @property {string} label
+ * @property {string} [labelKey]
  * @property {string|null} description
+ * @property {string} [descriptionKey]
  * @property {string|null} placeholder
+ * @property {string} [placeholderKey]
  * @property {boolean} required
  * @property {*} default
  * @property {PluginFormFieldOption[]} [options] only for select
+ * @property {boolean} [multiple] select, library and user fields with more than one value
  * @property {number} [maxLength] only for text, textarea and password (defaults to DEFAULT_TEXT_MAX_LENGTH)
+ * @property {number} [minLength] only for text, textarea and password
+ * @property {string} [pattern] only for text, textarea and password: a regular expression the whole value must match
+ * @property {number} [min] only for number
+ * @property {number} [max] only for number
+ * @property {number} [maxItems] only for tags and multiple fields (defaults to DEFAULT_MAX_ITEMS)
+ * @property {PluginFormFieldCondition} [showIf]
  *
  * @typedef PluginExtensionPrompt
  * @property {string|null} message
+ * @property {string} [messageKey]
  * @property {PluginFormField[]} formFields
  *
  * @typedef PluginExtension
  * @property {string} name
  * @property {string} target
  * @property {string} label
+ * @property {string} [labelKey]
  * @property {PluginExtensionPrompt|null} prompt
  * @property {string[]|null} restrictToAccountTypes
  *
  * @typedef PluginConfigDefinition
  * @property {string|null} description
+ * @property {string} [descriptionKey]
  * @property {PluginFormField[]} formFields
+ *
+ * @typedef PluginJob A scheduled job, run by the plugin's onJob hook
+ * @property {string} name
+ * @property {string} label
+ * @property {string} [labelKey]
+ * @property {string|null} description
+ * @property {string} [descriptionKey]
+ * @property {string} schedule cron expression with 5 fields
+ *
+ * @typedef PluginRoute An API route, handled by the plugin's onRequest hook
+ * @property {'GET'|'POST'|'PUT'|'PATCH'|'DELETE'} method
+ * @property {string} path
+ * @property {'user'|'admin'|'root'} access
+ *
+ * @typedef PluginMetadataProvider A metadata provider, searched by the plugin's onMetadataSearch hook
+ * @property {string} name
+ * @property {string} label
+ * @property {'book'} mediaType
  *
  * @typedef PluginManifest
  * @property {string} id
  * @property {string} name
  * @property {string} version
  * @property {string|null} description
+ * @property {string} [descriptionKey]
  * @property {string|null} owner
  * @property {string|null} repositoryUrl
  * @property {string|null} documentationUrl
  * @property {string|null} requiredServerVersion
- * @property {PluginConfigDefinition|null} config
+ * @property {number} apiVersion 0 when the manifest has none
+ * @property {Object<string, Object<string, string>>|null} localization translated strings by language code
+ * @property {PluginConfigDefinition|null} config settings for admins
+ * @property {PluginConfigDefinition|null} userConfig settings each user sets for themselves
  * @property {PluginExtension[]} extensions
+ * @property {PluginJob[]} jobs
+ * @property {PluginRoute[]} routes
+ * @property {PluginMetadataProvider[]} metadataProviders
  */
 
 const isPlainObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value)
 const isNonEmptyString = (value) => typeof value === 'string' && !!value.trim()
+const isScalar = (value) => typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))
 
 /**
  * @param {*} value
@@ -115,22 +196,226 @@ function optionalUrl(value, path, errors) {
 }
 
 /**
- * Check that a default value matches its form field type
+ * Copy the translation keys that are set (e.g. labelKey) from `source` to `target`
+ *
+ * @param {Object} source
+ * @param {Object} target
+ * @param {string[]} keys
+ * @param {string} path
+ * @param {string[]} errors
+ */
+function copyTranslationKeys(source, target, keys, path, errors) {
+  for (const key of keys) {
+    const value = source[key]
+    if (value === undefined || value === null) continue
+    if (typeof value !== 'string' || !TRANSLATION_KEY_REGEX.test(value)) {
+      errors.push(`"${path ? `${path}.` : ''}${key}" must start with a letter and contain only letters, numbers, ".", "_" or "-"`)
+      continue
+    }
+    target[key] = value
+  }
+}
+
+/**
+ * @param {*} pattern
+ * @returns {RegExp|null} the pattern anchored to the whole value, as in the HTML pattern attribute
+ */
+function compilePattern(pattern) {
+  try {
+    return new RegExp(`^(?:${pattern})$`, 'u')
+  } catch {
+    return null
+  }
+}
+
+/**
+ * @param {*} value
+ * @returns {boolean} a valid id for library and user fields
+ */
+function isEntityId(value) {
+  return typeof value === 'string' && ENTITY_ID_REGEX.test(value)
+}
+
+/**
+ * @param {PluginFormField} field
+ * @returns {boolean} the field value is a list
+ */
+function isMultiValueField(field) {
+  return field.type === 'tags' || !!field.multiple
+}
+
+/**
+ * @param {PluginFormField} field
+ * @returns {*} the value of a field left empty
+ */
+function getEmptyValue(field) {
+  if (field.type === 'checkbox') return false
+  if (isMultiValueField(field)) return []
+  if (TEXT_FIELD_TYPES.includes(field.type)) return ''
+  return null
+}
+
+/**
+ * Check one value for a form field and coerce it to the field type where unambiguous
  *
  * @param {PluginFormField} field
- * @param {*} value
- * @returns {boolean}
+ * @param {*} input
+ * @param {boolean} required
+ * @returns {{ value?: *, error?: string }}
  */
-function isValidValueForField(field, value) {
+function checkFieldValue(field, input, required) {
+  const label = field.label
+
+  if (field.type === 'checkbox') {
+    const value = input === undefined || input === null || input === '' ? false : input
+    if (typeof value !== 'boolean') return { error: `"${label}" must be true or false` }
+    if (required && !value) return { error: `"${label}" is required` }
+    return { value }
+  }
+
+  if (isMultiValueField(field)) {
+    let list = input === undefined || input === null || input === '' ? [] : input
+    if (!Array.isArray(list)) list = [list]
+    const items = []
+    for (const listItem of list) {
+      if (typeof listItem !== 'string') return { error: `"${label}" must be a list of text values` }
+      const item = field.type === 'tags' ? listItem.trim() : listItem
+      if (!item || items.includes(item)) continue
+      if (field.type === 'tags' && item.length > TAG_MAX_LENGTH) {
+        return { error: `Each value of "${label}" must be at most ${TAG_MAX_LENGTH} characters` }
+      }
+      if (field.type === 'select' && !field.options.some((opt) => opt.value === item)) {
+        return { error: `"${label}" can only contain ${field.options.map((opt) => opt.value).join(', ')}` }
+      }
+      if ((field.type === 'library' || field.type === 'user') && !isEntityId(item)) {
+        return { error: `"${label}" has an invalid id` }
+      }
+      items.push(item)
+    }
+    const maxItems = field.maxItems || DEFAULT_MAX_ITEMS
+    if (items.length > maxItems) return { error: `"${label}" can have at most ${maxItems} values` }
+    if (required && !items.length) return { error: `"${label}" is required` }
+    return { value: items }
+  }
+
+  if (input === undefined || input === null || input === '') {
+    if (required) return { error: `"${label}" is required` }
+    return { value: getEmptyValue(field) }
+  }
+
   switch (field.type) {
-    case 'checkbox':
-      return typeof value === 'boolean'
-    case 'number':
-      return typeof value === 'number' && Number.isFinite(value)
+    case 'number': {
+      const num = typeof input === 'string' ? Number(input.trim()) : input
+      if (typeof num !== 'number' || !Number.isFinite(num)) return { error: `"${label}" must be a number` }
+      if (field.min !== undefined && num < field.min) return { error: `"${label}" must be at least ${field.min}` }
+      if (field.max !== undefined && num > field.max) return { error: `"${label}" must be at most ${field.max}` }
+      return { value: num }
+    }
     case 'select':
-      return field.options.some((opt) => opt.value === value)
-    default:
-      return typeof value === 'string'
+      if (!(field.options || []).some((opt) => opt.value === input)) {
+        return { error: `"${label}" must be one of ${(field.options || []).map((opt) => opt.value).join(', ')}` }
+      }
+      return { value: input }
+    case 'library':
+    case 'user':
+      if (!isEntityId(input)) return { error: `"${label}" has an invalid id` }
+      return { value: input }
+    default: {
+      if (typeof input !== 'string') return { error: `"${label}" must be a string` }
+      if (required && !input.trim()) return { error: `"${label}" is required` }
+      const maxLength = field.maxLength || DEFAULT_TEXT_MAX_LENGTH
+      if (input.length > maxLength) return { error: `"${label}" must be at most ${maxLength} characters` }
+      if (field.minLength && input.length < field.minLength) return { error: `"${label}" must be at least ${field.minLength} characters` }
+      if (field.pattern && !compilePattern(field.pattern)?.test(input)) return { error: `"${label}" is not in the expected format` }
+      return { value: input }
+    }
+  }
+}
+
+/**
+ * @param {PluginFormFieldCondition} [condition]
+ * @param {Object<string, *>} values values of the fields before it
+ * @param {Set<string>} shownNames names of the fields before it that are shown
+ * @returns {boolean} false when the condition is not met
+ */
+function isConditionMet(condition, values, shownNames) {
+  if (!condition) return true
+  // A field that depends on a hidden field is hidden too
+  if (!shownNames.has(condition.field)) return false
+  const value = values[condition.field]
+  return condition.equals.some((expected) => (Array.isArray(value) ? value.includes(expected) : value === expected))
+}
+
+/**
+ * Check the rules a field sets (min, max, minLength, pattern, maxItems, multiple) and copy them to the normalized field
+ *
+ * @param {Object} field
+ * @param {PluginFormField} normalizedField
+ * @param {string} fieldPath
+ * @param {string[]} errors
+ */
+function validateFieldRules(field, normalizedField, fieldPath, errors) {
+  const isSet = (key) => field[key] !== undefined && field[key] !== null
+  const onlyFor = (key, types) => {
+    if (!isSet(key)) return false
+    if (!types.includes(field.type)) {
+      errors.push(`"${fieldPath}.${key}" is only allowed for ${types.join(', ')} fields`)
+      return false
+    }
+    return true
+  }
+
+  if (onlyFor('maxLength', TEXT_FIELD_TYPES)) {
+    if (!Number.isInteger(field.maxLength) || field.maxLength < 1 || field.maxLength > TEXT_MAX_LENGTH_LIMIT) {
+      errors.push(`"${fieldPath}.maxLength" must be a whole number from 1 to ${TEXT_MAX_LENGTH_LIMIT}`)
+    }
+  }
+  if (TEXT_FIELD_TYPES.includes(field.type)) normalizedField.maxLength = field.maxLength ?? DEFAULT_TEXT_MAX_LENGTH
+
+  if (onlyFor('minLength', TEXT_FIELD_TYPES)) {
+    if (!Number.isInteger(field.minLength) || field.minLength < 0 || field.minLength > normalizedField.maxLength) {
+      errors.push(`"${fieldPath}.minLength" must be a whole number from 0 to maxLength`)
+    } else if (field.minLength > 0) {
+      normalizedField.minLength = field.minLength
+    }
+  }
+
+  if (onlyFor('pattern', TEXT_FIELD_TYPES)) {
+    if (typeof field.pattern !== 'string' || !field.pattern || !compilePattern(field.pattern)) {
+      errors.push(`"${fieldPath}.pattern" must be a valid regular expression`)
+    } else {
+      normalizedField.pattern = field.pattern
+    }
+  }
+
+  for (const key of ['min', 'max']) {
+    if (!onlyFor(key, ['number'])) continue
+    if (typeof field[key] !== 'number' || !Number.isFinite(field[key])) {
+      errors.push(`"${fieldPath}.${key}" must be a number`)
+    } else {
+      normalizedField[key] = field[key]
+    }
+  }
+  if (normalizedField.min !== undefined && normalizedField.max !== undefined && normalizedField.min > normalizedField.max) {
+    errors.push(`"${fieldPath}.min" must not be greater than "max"`)
+  }
+
+  if (onlyFor('multiple', MULTIPLE_FIELD_TYPES)) {
+    if (typeof field.multiple !== 'boolean') {
+      errors.push(`"${fieldPath}.multiple" must be a boolean`)
+    } else if (field.multiple) {
+      normalizedField.multiple = true
+    }
+  }
+
+  if (isSet('maxItems')) {
+    if (!isMultiValueField(normalizedField)) {
+      errors.push(`"${fieldPath}.maxItems" is only allowed for tags fields and fields with "multiple": true`)
+    } else if (!Number.isInteger(field.maxItems) || field.maxItems < 1 || field.maxItems > MAX_ITEMS_LIMIT) {
+      errors.push(`"${fieldPath}.maxItems" must be a whole number from 1 to ${MAX_ITEMS_LIMIT}`)
+    } else {
+      normalizedField.maxItems = field.maxItems
+    }
   }
 }
 
@@ -138,16 +423,19 @@ function isValidValueForField(field, value) {
  * @param {*} formFields
  * @param {string} path
  * @param {string[]} errors
+ * @param {Object} [options]
+ * @param {boolean} [options.allowUserFields] user pickers list the server's users, so they are only allowed in forms for admins
  * @returns {PluginFormField[]}
  */
-function validateFormFields(formFields, path, errors) {
+function validateFormFields(formFields, path, errors, { allowUserFields = false } = {}) {
   if (formFields === undefined || formFields === null) return []
   if (!Array.isArray(formFields)) {
     errors.push(`"${path}" must be an array`)
     return []
   }
 
-  const names = new Set()
+  /** @type {Map<string, PluginFormField>} */
+  const fieldsByName = new Map()
   /** @type {PluginFormField[]} */
   const normalized = []
   formFields.forEach((field, index) => {
@@ -158,15 +446,18 @@ function validateFormFields(formFields, path, errors) {
     }
 
     const errorCount = errors.length
-    if (typeof field.name !== 'string' || !KEY_REGEX.test(field.name)) {
-      errors.push(`"${fieldPath}.name" must start with a letter and contain only letters, numbers, "_" or "-"`)
-    } else if (names.has(field.name)) {
-      errors.push(`"${fieldPath}.name" "${field.name}" is used more than once`)
-    } else {
-      names.add(field.name)
-    }
+    const isSection = field.type === 'section'
     if (!FORM_FIELD_TYPES.includes(field.type)) {
       errors.push(`"${fieldPath}.type" must be one of ${FORM_FIELD_TYPES.join(', ')}`)
+    } else if (field.type === 'user' && !allowUserFields) {
+      errors.push(`"${fieldPath}.type" "user" is only allowed in "config", the settings for admins`)
+    }
+    if (!isSection) {
+      if (typeof field.name !== 'string' || !KEY_REGEX.test(field.name)) {
+        errors.push(`"${fieldPath}.name" must start with a letter and contain only letters, numbers, "_" or "-"`)
+      } else if (fieldsByName.has(field.name)) {
+        errors.push(`"${fieldPath}.name" "${field.name}" is used more than once`)
+      }
     }
     if (!isNonEmptyString(field.label)) {
       errors.push(`"${fieldPath}.label" is required`)
@@ -174,16 +465,9 @@ function validateFormFields(formFields, path, errors) {
     if (field.required !== undefined && typeof field.required !== 'boolean') {
       errors.push(`"${fieldPath}.required" must be a boolean`)
     }
-    if (field.maxLength !== undefined && field.maxLength !== null) {
-      if (!TEXT_FIELD_TYPES.includes(field.type)) {
-        errors.push(`"${fieldPath}.maxLength" is only allowed for ${TEXT_FIELD_TYPES.join(', ')} fields`)
-      } else if (!Number.isInteger(field.maxLength) || field.maxLength < 1 || field.maxLength > TEXT_MAX_LENGTH_LIMIT) {
-        errors.push(`"${fieldPath}.maxLength" must be a whole number from 1 to ${TEXT_MAX_LENGTH_LIMIT}`)
-      }
-    }
 
     /** @type {PluginFormFieldOption[]} */
-    let options = []
+    const options = []
     if (field.type === 'select') {
       if (!Array.isArray(field.options) || !field.options.length) {
         errors.push(`"${fieldPath}.options" must be a non-empty array for select fields`)
@@ -192,7 +476,9 @@ function validateFormFields(formFields, path, errors) {
           if (typeof opt === 'string') {
             options.push({ value: opt, label: opt })
           } else if (isPlainObject(opt) && typeof opt.value === 'string' && isNonEmptyString(opt.label)) {
-            options.push({ value: opt.value, label: opt.label })
+            const option = { value: opt.value, label: opt.label }
+            copyTranslationKeys(opt, option, ['labelKey'], `${fieldPath}.options[${optIndex}]`, errors)
+            options.push(option)
           } else {
             errors.push(`"${fieldPath}.options[${optIndex}]" must be a string or an object with string "value" and "label"`)
           }
@@ -205,67 +491,138 @@ function validateFormFields(formFields, path, errors) {
     if (errors.length !== errorCount) return
 
     /** @type {PluginFormField} */
-    const normalizedField = {
-      name: field.name,
-      type: field.type,
-      label: field.label,
-      description,
-      placeholder,
-      required: !!field.required,
-      default: null
-    }
+    const normalizedField = isSection
+      ? { type: 'section', label: field.label, description }
+      : {
+          name: field.name,
+          type: field.type,
+          label: field.label,
+          description,
+          placeholder,
+          required: !!field.required,
+          default: null
+        }
+    copyTranslationKeys(field, normalizedField, isSection ? ['labelKey', 'descriptionKey'] : ['labelKey', 'descriptionKey', 'placeholderKey'], fieldPath, errors)
     if (field.type === 'select') normalizedField.options = options
-    if (TEXT_FIELD_TYPES.includes(field.type)) normalizedField.maxLength = field.maxLength ?? DEFAULT_TEXT_MAX_LENGTH
+    if (!isSection) validateFieldRules(field, normalizedField, fieldPath, errors)
 
-    if (field.default !== undefined && field.default !== null) {
-      if (!isValidValueForField(normalizedField, field.default)) {
-        errors.push(`"${fieldPath}.default" does not match the field type "${field.type}"`)
+    if (field.showIf !== undefined && field.showIf !== null) {
+      const condition = field.showIf
+      const otherField = isPlainObject(condition) && typeof condition.field === 'string' ? fieldsByName.get(condition.field) : null
+      const equals = isPlainObject(condition) ? (Array.isArray(condition.equals) ? condition.equals : [condition.equals]) : []
+      if (!otherField || otherField.type === 'password') {
+        errors.push(`"${fieldPath}.showIf.field" must be the name of an earlier field in the same form that is not a password`)
+      } else if (!equals.length || !equals.every(isScalar)) {
+        errors.push(`"${fieldPath}.showIf.equals" must be a string, number or boolean, or a list of them`)
+      } else {
+        normalizedField.showIf = { field: otherField.name, equals }
+      }
+    }
+    if (errors.length !== errorCount) return
+
+    if (!isSection && field.default !== undefined && field.default !== null) {
+      if (field.type === 'library' || field.type === 'user') {
+        errors.push(`"${fieldPath}.default" is not allowed for ${field.type} fields`)
         return
       }
-      if (normalizedField.maxLength && field.default.length > normalizedField.maxLength) {
-        errors.push(`"${fieldPath}.default" is longer than maxLength (${normalizedField.maxLength})`)
+      const { value, error } = checkFieldValue(normalizedField, field.default, false)
+      if (error || (isMultiValueField(normalizedField) && !Array.isArray(field.default))) {
+        errors.push(`"${fieldPath}.default" is not a valid value for the field${error ? `: ${error}` : ''}`)
         return
       }
-      normalizedField.default = field.default
+      normalizedField.default = value
     }
 
+    if (!isSection) fieldsByName.set(normalizedField.name, normalizedField)
     normalized.push(normalizedField)
   })
   return normalized
 }
 
 /**
- * @param {*} extensions
+ * @param {*} config
+ * @param {string} path
  * @param {string[]} errors
- * @returns {PluginExtension[]}
+ * @param {Object} options
+ * @param {boolean} options.allowUserFields
+ * @param {boolean} [options.requireFields] the form must have at least one field that is not a section
+ * @returns {PluginConfigDefinition|null}
  */
-function validateExtensions(extensions, errors) {
-  if (extensions === undefined || extensions === null) return []
-  if (!Array.isArray(extensions)) {
-    errors.push('"extensions" must be an array')
+function validateConfigDefinition(config, path, errors, { allowUserFields, requireFields = false }) {
+  if (config === undefined || config === null) return null
+  if (!isPlainObject(config)) {
+    errors.push(`"${path}" must be an object`)
+    return null
+  }
+  const errorCount = errors.length
+  /** @type {PluginConfigDefinition} */
+  const definition = {
+    description: optionalString(config.description, `${path}.description`, errors),
+    formFields: validateFormFields(config.formFields, `${path}.formFields`, errors, { allowUserFields })
+  }
+  copyTranslationKeys(config, definition, ['descriptionKey'], path, errors)
+  if (requireFields && errors.length === errorCount && !definition.formFields.some((field) => field.type !== 'section')) {
+    errors.push(`"${path}.formFields" must have at least one field`)
+  }
+  return definition
+}
+
+/**
+ * Check a list in the manifest where each entry has a unique "name"
+ *
+ * @param {*} list
+ * @param {string} key name of the list in the manifest
+ * @param {number} maxLength
+ * @param {string[]} errors
+ * @param {(entry: Object, path: string) => Object|null} validateEntry returns the normalized entry, or null after adding errors
+ * @returns {Object[]}
+ */
+function validateNamedList(list, key, maxLength, errors, validateEntry) {
+  if (list === undefined || list === null) return []
+  if (!Array.isArray(list)) {
+    errors.push(`"${key}" must be an array`)
+    return []
+  }
+  if (list.length > maxLength) {
+    errors.push(`"${key}" can have at most ${maxLength} entries`)
     return []
   }
 
   const names = new Set()
-  /** @type {PluginExtension[]} */
   const normalized = []
-  extensions.forEach((extension, index) => {
-    const path = `extensions[${index}]`
-    if (!isPlainObject(extension)) {
+  list.forEach((entry, index) => {
+    const path = `${key}[${index}]`
+    if (!isPlainObject(entry)) {
       errors.push(`"${path}" must be an object`)
       return
     }
-
     const errorCount = errors.length
-    if (typeof extension.name !== 'string' || !KEY_REGEX.test(extension.name)) {
+    if (typeof entry.name !== 'string' || !KEY_REGEX.test(entry.name)) {
       errors.push(`"${path}.name" must start with a letter and contain only letters, numbers, "_" or "-"`)
-    } else if (names.has(extension.name)) {
-      errors.push(`"${path}.name" "${extension.name}" is used more than once`)
+    } else if (names.has(entry.name)) {
+      errors.push(`"${path}.name" "${entry.name}" is used more than once`)
     } else {
-      names.add(extension.name)
+      names.add(entry.name)
     }
+    const normalizedEntry = validateEntry(entry, path)
+    if (normalizedEntry && errors.length === errorCount) normalized.push(normalizedEntry)
+  })
+  return normalized
+}
+
+/**
+ * @param {*} extensions
+ * @param {number} apiVersion
+ * @param {string[]} errors
+ * @returns {PluginExtension[]}
+ */
+function validateExtensions(extensions, apiVersion, errors) {
+  return validateNamedList(extensions, 'extensions', Infinity, errors, (extension, path) => {
+    const errorCount = errors.length
     if (!EXTENSION_TARGETS.includes(extension.target)) {
       errors.push(`"${path}.target" must be one of ${EXTENSION_TARGETS.join(', ')}`)
+    } else if (apiVersion < 1 && !API_V0_EXTENSION_TARGETS.includes(extension.target)) {
+      errors.push(`"${path}.target" "${extension.target}" needs "apiVersion": 1`)
     }
     if (!isNonEmptyString(extension.label)) {
       errors.push(`"${path}.label" is required`)
@@ -274,13 +631,16 @@ function validateExtensions(extensions, errors) {
     /** @type {PluginExtensionPrompt|null} */
     let prompt = null
     if (extension.prompt !== undefined && extension.prompt !== null) {
-      if (!isPlainObject(extension.prompt)) {
+      if (PANEL_EXTENSION_TARGETS.includes(extension.target)) {
+        errors.push(`"${path}.prompt" is not allowed for "${extension.target}"`)
+      } else if (!isPlainObject(extension.prompt)) {
         errors.push(`"${path}.prompt" must be an object`)
       } else {
         prompt = {
           message: optionalString(extension.prompt.message, `${path}.prompt.message`, errors),
           formFields: validateFormFields(extension.prompt.formFields, `${path}.prompt.formFields`, errors)
         }
+        copyTranslationKeys(extension.prompt, prompt, ['messageKey'], `${path}.prompt`, errors)
         if (!prompt.message && !prompt.formFields.length && errors.length === errorCount) {
           errors.push(`"${path}.prompt" must have a "message" or "formFields"`)
         }
@@ -298,15 +658,154 @@ function validateExtensions(extensions, errors) {
       }
     }
 
-    if (errors.length !== errorCount) return
-    normalized.push({
+    /** @type {PluginExtension} */
+    const normalized = {
       name: extension.name,
       target: extension.target,
       label: extension.label,
       prompt,
       restrictToAccountTypes
-    })
+    }
+    copyTranslationKeys(extension, normalized, ['labelKey'], path, errors)
+    return normalized
   })
+}
+
+/**
+ * @param {*} jobs
+ * @param {string[]} errors
+ * @returns {PluginJob[]}
+ */
+function validateJobs(jobs, errors) {
+  return validateNamedList(jobs, 'jobs', MAX_JOBS, errors, (job, path) => {
+    if (!isNonEmptyString(job.label)) {
+      errors.push(`"${path}.label" is required`)
+    }
+    if (typeof job.schedule !== 'string' || job.schedule.trim().split(/\s+/).length !== 5 || !cron.validate(job.schedule.trim())) {
+      errors.push(`"${path}.schedule" must be a cron expression with 5 fields (minute hour day month weekday), e.g. "0 3 * * *"`)
+    }
+    /** @type {PluginJob} */
+    const normalized = {
+      name: job.name,
+      label: job.label,
+      description: optionalString(job.description, `${path}.description`, errors),
+      schedule: typeof job.schedule === 'string' ? job.schedule.trim().replace(/\s+/g, ' ') : job.schedule
+    }
+    copyTranslationKeys(job, normalized, ['labelKey', 'descriptionKey'], path, errors)
+    return normalized
+  })
+}
+
+/**
+ * @param {*} routes
+ * @param {string[]} errors
+ * @returns {PluginRoute[]}
+ */
+function validateRoutes(routes, errors) {
+  if (routes === undefined || routes === null) return []
+  if (!Array.isArray(routes)) {
+    errors.push('"routes" must be an array')
+    return []
+  }
+  if (routes.length > MAX_ROUTES) {
+    errors.push(`"routes" can have at most ${MAX_ROUTES} entries`)
+    return []
+  }
+
+  const seen = new Set()
+  /** @type {PluginRoute[]} */
+  const normalized = []
+  routes.forEach((route, index) => {
+    const path = `routes[${index}]`
+    if (!isPlainObject(route)) {
+      errors.push(`"${path}" must be an object`)
+      return
+    }
+    const errorCount = errors.length
+    const method = typeof route.method === 'string' ? route.method.toUpperCase() : route.method
+    if (!ROUTE_METHODS.includes(method)) {
+      errors.push(`"${path}.method" must be one of ${ROUTE_METHODS.join(', ')}`)
+    }
+    if (typeof route.path !== 'string' || route.path.length > 200 || !ROUTE_PATH_REGEX.test(route.path) || route.path.split('/').some((segment) => /^\.+$/.test(segment))) {
+      errors.push(`"${path}.path" must start with "/" and contain only path segments of letters, numbers, "-", "_", "." and "~", or ":name" parameters`)
+    } else {
+      const paramNames = route.path.split('/').filter((segment) => segment.startsWith(':'))
+      if (new Set(paramNames).size !== paramNames.length) {
+        errors.push(`"${path}.path" uses a parameter name more than once`)
+      }
+    }
+    const access = route.access === undefined || route.access === null ? 'admin' : route.access
+    if (!ROUTE_ACCESS.includes(access)) {
+      errors.push(`"${path}.access" must be one of ${ROUTE_ACCESS.join(', ')}`)
+    }
+    if (errors.length !== errorCount) return
+
+    // "/items/:id" and "/items/:itemId" match the same requests
+    const shape = `${method} ${route.path.replace(/:[A-Za-z0-9_]+/g, ':')}`
+    if (seen.has(shape)) {
+      errors.push(`"${path}" matches the same requests as an earlier route`)
+      return
+    }
+    seen.add(shape)
+    normalized.push({ method, path: route.path, access })
+  })
+  return normalized
+}
+
+/**
+ * @param {*} providers
+ * @param {string[]} errors
+ * @returns {PluginMetadataProvider[]}
+ */
+function validateMetadataProviders(providers, errors) {
+  return validateNamedList(providers, 'metadataProviders', MAX_METADATA_PROVIDERS, errors, (provider, path) => {
+    if (!isNonEmptyString(provider.label)) {
+      errors.push(`"${path}.label" is required`)
+    }
+    const mediaType = provider.mediaType ?? 'book'
+    if (!METADATA_PROVIDER_MEDIA_TYPES.includes(mediaType)) {
+      errors.push(`"${path}.mediaType" must be one of ${METADATA_PROVIDER_MEDIA_TYPES.join(', ')}`)
+    }
+    return { name: provider.name, label: provider.label, mediaType }
+  })
+}
+
+/**
+ * @param {*} localization
+ * @param {string[]} errors
+ * @returns {Object<string, Object<string, string>>|null}
+ */
+function validateLocalization(localization, errors) {
+  if (localization === undefined || localization === null) return null
+  if (!isPlainObject(localization)) {
+    errors.push('"localization" must be an object of language codes')
+    return null
+  }
+  if (JSON.stringify(localization).length > LOCALIZATION_MAX_LENGTH) {
+    errors.push(`"localization" can be at most ${LOCALIZATION_MAX_LENGTH} characters of JSON`)
+    return null
+  }
+
+  /** @type {Object<string, Object<string, string>>} */
+  const normalized = {}
+  for (const [code, strings] of Object.entries(localization)) {
+    const languageCode = code.toLowerCase()
+    if (!LANGUAGE_CODE_REGEX.test(languageCode)) {
+      errors.push(`"localization" has an invalid language code "${code}", e.g. "de" or "en-us"`)
+      continue
+    }
+    if (!isPlainObject(strings)) {
+      errors.push(`"localization.${code}" must be an object of strings`)
+      continue
+    }
+    const entries = Object.entries(strings)
+    const badKey = entries.find(([key, value]) => !TRANSLATION_KEY_REGEX.test(key) || typeof value !== 'string')
+    if (badKey) {
+      errors.push(`"localization.${code}.${badKey[0]}" must be a string with a key that starts with a letter and contains only letters, numbers, ".", "_" or "-"`)
+      continue
+    }
+    normalized[languageCode] = { ...(normalized[languageCode] || {}), ...Object.fromEntries(entries) }
+  }
   return normalized
 }
 
@@ -342,19 +841,23 @@ function validatePluginManifest(manifest) {
     }
   }
 
-  /** @type {PluginConfigDefinition|null} */
-  let config = null
-  if (manifest.config !== undefined && manifest.config !== null) {
-    if (!isPlainObject(manifest.config)) {
-      errors.push('"config" must be an object')
+  let apiVersion = 0
+  if (manifest.apiVersion !== undefined && manifest.apiVersion !== null) {
+    if (!SUPPORTED_API_VERSIONS.includes(manifest.apiVersion)) {
+      errors.push(`"apiVersion" ${JSON.stringify(manifest.apiVersion)} is not supported by this server, which supports ${SUPPORTED_API_VERSIONS.join(', ')}`)
     } else {
-      config = {
-        description: optionalString(manifest.config.description, 'config.description', errors),
-        formFields: validateFormFields(manifest.config.formFields, 'config.formFields', errors)
-      }
+      apiVersion = manifest.apiVersion
     }
   }
 
+  // These hand plain data to the plugin, so they need the stable API
+  if (apiVersion < 1) {
+    for (const key of ['jobs', 'routes', 'metadataProviders', 'userConfig']) {
+      if (manifest[key] !== undefined && manifest[key] !== null) errors.push(`"${key}" needs "apiVersion": 1`)
+    }
+  }
+
+  /** @type {PluginManifest} */
   const normalized = {
     id: typeof manifest.id === 'string' ? manifest.id.toLowerCase() : manifest.id,
     name: manifest.name,
@@ -364,9 +867,17 @@ function validatePluginManifest(manifest) {
     repositoryUrl: optionalUrl(manifest.repositoryUrl, 'repositoryUrl', errors),
     documentationUrl: optionalUrl(manifest.documentationUrl, 'documentationUrl', errors),
     requiredServerVersion,
-    config,
-    extensions: validateExtensions(manifest.extensions, errors)
+    apiVersion,
+    localization: validateLocalization(manifest.localization, errors),
+    config: validateConfigDefinition(manifest.config, 'config', errors, { allowUserFields: true }),
+    // Users see this form on their account page, so it has no user pickers
+    userConfig: apiVersion >= 1 ? validateConfigDefinition(manifest.userConfig, 'userConfig', errors, { allowUserFields: false, requireFields: true }) : null,
+    extensions: validateExtensions(manifest.extensions, apiVersion, errors),
+    jobs: apiVersion >= 1 ? validateJobs(manifest.jobs, errors) : [],
+    routes: apiVersion >= 1 ? validateRoutes(manifest.routes, errors) : [],
+    metadataProviders: apiVersion >= 1 ? validateMetadataProviders(manifest.metadataProviders, errors) : []
   }
+  copyTranslationKeys(manifest, normalized, ['descriptionKey'], '', errors)
 
   return {
     manifest: errors.length ? null : normalized,
@@ -382,8 +893,9 @@ function getDefaultFormValues(formFields) {
   /** @type {Object<string, *>} */
   const values = {}
   for (const field of formFields || []) {
+    if (field.type === 'section') continue
     if (field.default !== null && field.default !== undefined) {
-      values[field.name] = field.default
+      values[field.name] = structuredClone(field.default)
     }
   }
   return values
@@ -392,89 +904,96 @@ function getDefaultFormValues(formFields) {
 /**
  * Validate values submitted for a list of form fields.
  * Unknown keys are dropped and values are coerced to the field type where unambiguous.
+ * Fields hidden by a showIf condition (their own, their section's or that of a field they depend on)
+ * are not required, and an invalid value of a hidden field is cleared.
+ *
+ * With `storedValues` (saving settings), password fields are write-only: a missing or empty
+ * value keeps the stored password and `null` clears it.
+ *
+ * Ids in library and user fields are only checked for their format. See PluginManager.checkFormEntityValues.
  *
  * @param {PluginFormField[]} formFields
  * @param {*} input
- * @returns {{ values: Object<string, *>, errors: string[] }}
+ * @param {Object} [options]
+ * @param {Object<string, *>} [options.storedValues] the settings saved before
+ * @returns {{ values: Object<string, *>, errors: string[], hiddenFields: string[] }} hiddenFields: names of the fields hidden by a showIf condition
  */
-function validateFormValues(formFields, input) {
+function validateFormValues(formFields, input, { storedValues = null } = {}) {
   /** @type {string[]} */
   const errors = []
   /** @type {Object<string, *>} */
   const values = {}
+  /** @type {string[]} */
+  const hiddenFields = []
   if (input !== undefined && input !== null && !isPlainObject(input)) {
-    return { values, errors: ['form values must be an object'] }
+    return { values, errors: ['form values must be an object'], hiddenFields }
   }
   const source = input || {}
 
+  /** @type {Set<string>} */
+  const shownNames = new Set()
+  // A section with a showIf condition hides the fields in it, up to the next section
+  let isSectionShown = true
   for (const field of formFields || []) {
+    if (field.type === 'section') {
+      isSectionShown = isConditionMet(field.showIf, values, shownNames)
+      continue
+    }
     let value = Object.prototype.hasOwnProperty.call(source, field.name) ? source[field.name] : undefined
-    const isEmpty = value === undefined || value === null || value === ''
+    if (field.type === 'password' && storedValues && (value === undefined || value === '')) {
+      const storedValue = isPlainObject(storedValues) ? storedValues[field.name] : undefined
+      if (typeof storedValue === 'string' && storedValue) value = storedValue
+    }
 
-    if (field.type === 'checkbox') {
-      if (isEmpty) value = false
-      if (typeof value !== 'boolean') {
-        errors.push(`"${field.label}" must be true or false`)
-        continue
-      }
-      if (field.required && !value) {
-        errors.push(`"${field.label}" is required`)
-        continue
-      }
-      values[field.name] = value
+    const isShown = isSectionShown && isConditionMet(field.showIf, values, shownNames)
+    if (isShown) shownNames.add(field.name)
+    else hiddenFields.push(field.name)
+    const result = checkFieldValue(field, value, isShown && field.required)
+    if (result.error) {
+      if (isShown) errors.push(result.error)
+      else values[field.name] = getEmptyValue(field)
       continue
     }
-
-    if (isEmpty) {
-      if (field.required) {
-        errors.push(`"${field.label}" is required`)
-        continue
-      }
-      values[field.name] = field.type === 'number' || field.type === 'select' ? null : ''
-      continue
-    }
-
-    if (field.type === 'number') {
-      const num = typeof value === 'string' ? Number(value.trim()) : value
-      if (typeof num !== 'number' || !Number.isFinite(num)) {
-        errors.push(`"${field.label}" must be a number`)
-        continue
-      }
-      values[field.name] = num
-    } else if (field.type === 'select') {
-      if (!(field.options || []).some((opt) => opt.value === value)) {
-        errors.push(`"${field.label}" must be one of ${(field.options || []).map((opt) => opt.value).join(', ')}`)
-        continue
-      }
-      values[field.name] = value
-    } else {
-      if (typeof value !== 'string') {
-        errors.push(`"${field.label}" must be a string`)
-        continue
-      }
-      if (field.required && !value.trim()) {
-        errors.push(`"${field.label}" is required`)
-        continue
-      }
-      const maxLength = field.maxLength || DEFAULT_TEXT_MAX_LENGTH
-      if (value.length > maxLength) {
-        errors.push(`"${field.label}" must be at most ${maxLength} characters`)
-        continue
-      }
-      values[field.name] = value
-    }
+    values[field.name] = result.value
   }
 
-  return { values, errors }
+  return { values, errors, hiddenFields }
+}
+
+/**
+ * Settings without the values of password fields, which the API never returns
+ *
+ * @param {PluginFormField[]} formFields
+ * @param {Object<string, *>|null} config
+ * @returns {{ config: Object<string, *>|null, secretsSet: string[] }} secretsSet: password fields that have a value
+ */
+function redactSecrets(formFields, config) {
+  if (!isPlainObject(config)) return { config: config ?? null, secretsSet: [] }
+  const redacted = { ...config }
+  const secretsSet = []
+  for (const field of formFields || []) {
+    if (field.type !== 'password' || !(field.name in redacted)) continue
+    if (typeof redacted[field.name] === 'string' && redacted[field.name]) secretsSet.push(field.name)
+    delete redacted[field.name]
+  }
+  return { config: redacted, secretsSet }
 }
 
 module.exports = {
   FORM_FIELD_TYPES,
   DEFAULT_TEXT_MAX_LENGTH,
   TEXT_MAX_LENGTH_LIMIT,
+  DEFAULT_MAX_ITEMS,
+  MAX_ITEMS_LIMIT,
   EXTENSION_TARGETS,
+  PANEL_EXTENSION_TARGETS,
   ACCOUNT_TYPES,
+  ROUTE_METHODS,
+  ROUTE_ACCESS,
+  SUPPORTED_API_VERSIONS,
   validatePluginManifest,
   validateFormValues,
-  getDefaultFormValues
+  getDefaultFormValues,
+  redactSecrets,
+  isMultiValueField
 }

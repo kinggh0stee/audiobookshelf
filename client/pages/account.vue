@@ -69,6 +69,8 @@
         </app-settings-content>
       </div>
 
+      <plugins-user-settings v-if="$store.getters['getPluginsEnabled']" />
+
       <div v-if="!isGuest">
         <div class="w-full h-px bg-white/10 my-4" />
 

@@ -14,34 +14,73 @@
       </template>
 
       <p v-if="plugin.owner" class="text-sm text-gray-300 mb-2">{{ $strings.LabelAuthor }}: {{ plugin.owner }}</p>
-      <p v-if="plugin.description" class="text-gray-200 mb-4">{{ plugin.description }}</p>
+      <p v-if="description" class="text-gray-200 mb-4 whitespace-pre-line">{{ description }}</p>
 
-      <div v-if="plugin.documentationUrl || plugin.repositoryUrl" class="flex flex-wrap items-center mb-4 text-sm">
-        <a v-if="plugin.documentationUrl" :href="plugin.documentationUrl" target="_blank" rel="noopener noreferrer" class="flex items-center text-blue-400 hover:underline mr-6"> <span class="material-symbols text-base mr-1">menu_book</span>{{ $strings.LabelDocumentation }} </a>
-        <a v-if="plugin.repositoryUrl" :href="plugin.repositoryUrl" target="_blank" rel="noopener noreferrer" class="flex items-center text-blue-400 hover:underline"> <span class="material-symbols text-base mr-1">code</span>{{ $strings.LabelRepository }} </a>
+      <div v-if="documentationUrl || repositoryUrl" class="flex flex-wrap items-center mb-4 text-sm">
+        <a v-if="documentationUrl" :href="documentationUrl" target="_blank" rel="noopener noreferrer" class="flex items-center text-blue-400 hover:underline mr-6"> <span class="material-symbols text-base mr-1">menu_book</span>{{ $strings.LabelDocumentation }} </a>
+        <a v-if="repositoryUrl" :href="repositoryUrl" target="_blank" rel="noopener noreferrer" class="flex items-center text-blue-400 hover:underline"> <span class="material-symbols text-base mr-1">code</span>{{ $strings.LabelRepository }} </a>
       </div>
+
+      <p v-if="plugin.status !== 'running'" class="text-sm text-warning mb-4">{{ plugin.hasRecord ? $strings.MessagePluginNotRunning : $strings.MessagePluginEnableToChangeSettings }}</p>
 
       <div class="w-full h-px bg-white/10 my-4" />
 
-      <form v-if="configFormFields.length" @submit.prevent="submitForm">
-        <p v-if="configDescription" class="text-gray-200 mb-2">{{ configDescription }}</p>
-        <plugins-form-fields v-model="newConfig" :form-fields="configFormFields" :id-prefix="`plugin-config-${plugin.id}`" :disabled="saving" />
-
-        <div class="flex items-center justify-between pt-4">
-          <ui-btn :disabled="saving || !hasUpdates" type="button" @click="resetChanges">{{ $strings.ButtonReset }}</ui-btn>
-          <ui-btn :loading="saving" :disabled="!hasUpdates" type="submit">{{ $strings.ButtonSave }}</ui-btn>
-        </div>
-      </form>
+      <plugins-config-form v-if="hasConfigFields" :form-fields="configFormFields" :description="configDescription" :config="plugin.config" :secrets-set="plugin.secretsSet || []" :save-url="`/api/plugins/${encodeURIComponent(plugin.id)}/config`" :id-prefix="`plugin-config-${plugin.id}`" :disabled="!plugin.hasRecord" @saved="configSaved" />
       <p v-else class="text-gray-300">{{ $strings.MessagePluginHasNoConfig }}</p>
+      <p v-if="hasUserConfig" class="text-sm text-gray-300 mt-4">{{ $strings.MessagePluginHasUserSettings }}</p>
+
+      <template v-if="jobs.length">
+        <div class="w-full h-px bg-white/10 my-4" />
+        <h2 class="text-lg mb-1">{{ $strings.HeaderPluginJobs }}</h2>
+        <p class="text-sm text-gray-300 mb-2">{{ $strings.MessagePluginJobsDescription }}</p>
+        <div v-for="job in jobs" :key="job.name" class="py-2 flex items-start gap-3" :data-job="job.name">
+          <div class="grow min-w-0">
+            <p class="font-semibold">{{ job.label }}</p>
+            <p v-if="job.description" class="text-sm text-gray-300">{{ job.description }}</p>
+            <p class="text-xs text-gray-400 pt-1">
+              {{ job.scheduleText }}<span v-if="job.nextRunText"> · {{ job.nextRunText }}</span>
+            </p>
+            <p class="text-xs pt-1" :class="job.statusClass">{{ job.statusText }}</p>
+            <p v-if="job.message" class="text-xs text-gray-300 pt-1 whitespace-pre-line break-words">{{ job.message }}</p>
+          </div>
+          <ui-btn small :loading="job.isRunning || startingJob === job.name" :disabled="!isPluginRunning || job.isRunning" @click.stop="runJob(job)">{{ $strings.ButtonPluginRunJob }}</ui-btn>
+        </div>
+      </template>
+
+      <template v-if="routes.length">
+        <div class="w-full h-px bg-white/10 my-4" />
+        <h2 class="text-lg mb-1">{{ $strings.HeaderPluginRoutes }}</h2>
+        <p class="text-sm text-gray-300 mb-2">{{ $strings.MessagePluginRoutesDescription }}</p>
+        <table class="tracksTable">
+          <tr>
+            <th class="text-left w-20">{{ $strings.LabelPluginRouteMethod }}</th>
+            <th class="text-left">{{ $strings.LabelPath }}</th>
+            <th class="text-left w-32">{{ $strings.LabelAccessibleBy }}</th>
+          </tr>
+          <tr v-for="route in routes" :key="`${route.method} ${route.path}`">
+            <td class="font-mono text-sm">{{ route.method }}</td>
+            <td class="font-mono text-sm break-all">{{ route.fullPath }}</td>
+            <td class="text-sm">{{ route.accessText }}</td>
+          </tr>
+        </table>
+      </template>
+
+      <template v-if="metadataProviders.length">
+        <div class="w-full h-px bg-white/10 my-4" />
+        <h2 class="text-lg mb-1">{{ $strings.HeaderPluginMetadataProviders }}</h2>
+        <p class="text-sm text-gray-300 mb-2">{{ $strings.MessagePluginMetadataProvidersDescription }}</p>
+        <ul class="list-disc pl-6">
+          <li v-for="provider in metadataProviders" :key="provider.name" class="text-sm py-0.5">{{ provider.label }}</li>
+        </ul>
+      </template>
     </app-settings-content>
   </div>
 </template>
 
 <script>
-import pluginExtensionsMixin from '@/mixins/pluginExtensions'
+import { getPluginStrings, translate, translateFormFields } from '@/plugins/pluginForms'
 
 export default {
-  mixins: [pluginExtensionsMixin],
   async asyncData({ store, params, redirect, app }) {
     if (!store.getters['user/getIsAdminOrUp'] || !store.getters['getPluginsEnabled']) {
       return redirect('/config')
@@ -59,53 +98,148 @@ export default {
   },
   data() {
     return {
-      saving: false,
-      newConfig: {}
+      startingJob: null
     }
   },
   computed: {
+    manifest() {
+      return this.plugin.manifest || {}
+    },
+    strings() {
+      return getPluginStrings(this.manifest.localization, this.$languageCodes.current)
+    },
+    description() {
+      return translate(this.strings, this.manifest.descriptionKey, this.plugin.description)
+    },
+    isPluginRunning() {
+      return this.plugin.status === 'running'
+    },
     configFormFields() {
-      return this.plugin.manifest?.config?.formFields || []
+      return translateFormFields(this.manifest.config?.formFields, this.strings)
+    },
+    hasConfigFields() {
+      return this.configFormFields.some((field) => field.type !== 'section')
     },
     configDescription() {
-      return this.plugin.manifest?.config?.description || null
+      const config = this.manifest.config
+      return config ? translate(this.strings, config.descriptionKey, config.description) || null : null
     },
-    savedConfig() {
-      const config = this.plugin.config || {}
-      const values = this.getPluginFormDefaults(this.configFormFields)
-      this.configFormFields.forEach((field) => {
-        if (config[field.name] !== undefined && config[field.name] !== null) {
-          values[field.name] = config[field.name]
-        }
-      })
-      return values
+    hasUserConfig() {
+      return !!this.manifest.userConfig
     },
-    hasUpdates() {
-      return this.configFormFields.some((field) => this.newConfig[field.name] !== this.savedConfig[field.name])
+    dateFormat() {
+      return this.$store.state.serverSettings.dateFormat
+    },
+    timeFormat() {
+      return this.$store.state.serverSettings.timeFormat
+    },
+    jobs() {
+      return (this.plugin.jobs || []).map((job) => ({
+        ...job,
+        label: translate(this.strings, job.labelKey, job.label),
+        description: translate(this.strings, job.descriptionKey, job.description),
+        scheduleText: this.$parseCronExpression(job.schedule, this)?.description || job.schedule,
+        nextRunText: this.getNextRunText(job),
+        ...this.getJobStatus(job)
+      }))
+    },
+    routes() {
+      const accessText = {
+        user: this.$strings.LabelPluginRouteAccessUser,
+        admin: this.$strings.LabelPluginRouteAccessAdmin,
+        root: this.$strings.LabelPluginRouteAccessRoot
+      }
+      return (this.manifest.routes || []).map((route) => ({
+        ...route,
+        fullPath: `${this.$config.routerBasePath}/api/plugins/${this.plugin.id}/routes${route.path}`,
+        accessText: accessText[route.access] || route.access
+      }))
+    },
+    metadataProviders() {
+      return this.manifest.metadataProviders || []
+    },
+    documentationUrl() {
+      return this.safeUrl(this.plugin.documentationUrl)
+    },
+    repositoryUrl() {
+      return this.safeUrl(this.plugin.repositoryUrl)
     }
   },
   methods: {
-    resetChanges() {
-      this.newConfig = { ...this.savedConfig }
+    safeUrl(url) {
+      return typeof url === 'string' && /^https?:\/\//i.test(url) ? url : null
     },
-    async submitForm() {
-      if (this.saving) return
-      this.saving = true
+    formatTime(ms) {
+      return this.$formatDatetime(ms, this.dateFormat, this.timeFormat)
+    },
+    getNextRunText(job) {
+      // Jobs are only scheduled while the plugin runs
+      if (!this.isPluginRunning) return null
       try {
-        const data = await this.$axios.$post(`/api/plugins/${encodeURIComponent(this.plugin.id)}/config`, { config: this.newConfig })
-        this.plugin = data.plugin
-        this.resetChanges()
-        this.$toast.success(data.message || this.$strings.ToastPluginConfigSaved)
+        return `${this.$strings.LabelNextScheduledRun}: ${this.$formatJsDatetime(this.$getNextScheduledDate(job.schedule), this.dateFormat, this.timeFormat)}`
       } catch (error) {
-        console.error('Failed to save plugin config', error)
-        this.$toast.error(error.response?.data || this.$strings.ToastPluginConfigSaveFailed)
-      } finally {
-        this.saving = false
+        console.error('Failed to get the next run of job', job.name, error)
+        return null
       }
+    },
+    getJobStatus(job) {
+      if (job.isRunning) {
+        return { statusText: this.$getString('LabelPluginJobRunning', [this.formatTime(job.runningSince)]), statusClass: 'text-gray-200', message: null }
+      }
+      const lastRun = job.lastRun
+      if (!lastRun?.finishedAt) {
+        return { statusText: this.$strings.LabelPluginJobNotRun, statusClass: 'text-gray-400', message: null }
+      }
+      const duration = this.$elapsedPrettyLocalized((lastRun.durationMs || 0) / 1000, false, true)
+      if (lastRun.success) {
+        return { statusText: this.$getString('LabelPluginJobSucceeded', [this.formatTime(lastRun.finishedAt), duration]), statusClass: 'text-success', message: lastRun.message || null }
+      }
+      return { statusText: this.$getString('LabelPluginJobFailed', [this.formatTime(lastRun.finishedAt), duration]), statusClass: 'text-error', message: lastRun.message || null }
+    },
+    configSaved(data) {
+      if (data?.plugin) this.plugin = data.plugin
+    },
+    setJob(job) {
+      if (!job) return
+      const jobs = (this.plugin.jobs || []).map((existing) => (existing.name === job.name ? job : existing))
+      this.plugin = { ...this.plugin, jobs }
+    },
+    async runJob(job) {
+      if (this.startingJob) return
+      this.startingJob = job.name
+      try {
+        const data = await this.$axios.$post(`/api/plugins/${encodeURIComponent(this.plugin.id)}/jobs/${encodeURIComponent(job.name)}/run`)
+        this.setJob(data?.job)
+        this.$toast.success(this.$strings.ToastPluginJobStarted)
+      } catch (error) {
+        console.error('Failed to run plugin job', error)
+        const message = typeof error.response?.data === 'string' && error.response.data ? error.response.data : this.$strings.ToastPluginJobFailedToStart
+        this.$toast.error(message)
+      } finally {
+        this.startingJob = null
+      }
+    },
+    jobUpdated(data) {
+      if (data?.pluginId !== this.plugin.id) return
+      this.setJob(data.job)
+    },
+    async pluginsUpdated() {
+      // Keep the status current. Unsaved changes in the form stay.
+      const plugin = await this.$axios.$get(`/api/plugins/${encodeURIComponent(this.plugin.id)}`).catch((error) => {
+        console.error('Failed to get plugin', error)
+        return null
+      })
+      if (plugin) this.plugin = plugin
+      else this.$router.replace('/config/plugins')
     }
   },
   mounted() {
-    this.resetChanges()
+    this.$eventBus.$on('plugins-updated', this.pluginsUpdated)
+    this.$root.socket?.on('plugin_job_updated', this.jobUpdated)
+  },
+  beforeDestroy() {
+    this.$eventBus.$off('plugins-updated', this.pluginsUpdated)
+    this.$root.socket?.off('plugin_job_updated', this.jobUpdated)
   }
 }
 </script>
