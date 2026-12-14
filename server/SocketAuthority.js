@@ -95,6 +95,21 @@ class SocketAuthority {
     }
   }
 
+  /**
+   * Emits a log line of a plugin to admin sockets that listen to the plugin's logs
+   *
+   * @param {string} pluginId
+   * @param {import('./utils/pluginLogs').PluginLogEntry} entry
+   */
+  pluginLogEmitter(pluginId, entry) {
+    for (const socketId in this.clients) {
+      const client = this.clients[socketId]
+      if (client.user?.isAdminOrUp && client.pluginLogListeners?.has(pluginId)) {
+        client.socket.emit('plugin_log', { pluginId, entry })
+      }
+    }
+  }
+
   requireAdminSocket(socket, eventName) {
     const client = this.clients[socket.id]
     if (client?.user?.isAdminOrUp) return true
@@ -229,6 +244,18 @@ class SocketAuthority {
           Logger.addSocketListener(socket, level)
         })
         socket.on('remove_log_listener', () => Logger.removeSocketListener(socket.id))
+
+        // Logs of a plugin, for its settings page
+        socket.on('plugin_log_listen', (pluginId) => {
+          if (!this.requireAdminSocket(socket, 'plugin_log_listen')) return
+          if (typeof pluginId !== 'string' || !pluginId || pluginId.length > 100) return
+          const client = this.clients[socket.id]
+          client.pluginLogListeners = client.pluginLogListeners || new Set()
+          client.pluginLogListeners.add(pluginId)
+        })
+        socket.on('plugin_log_unlisten', (pluginId) => {
+          this.clients[socket.id]?.pluginLogListeners?.delete(pluginId)
+        })
 
         // Sent automatically from socket.io clients
         socket.on('disconnect', (reason) => {

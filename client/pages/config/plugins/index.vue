@@ -15,7 +15,10 @@
       <!-- Installed plugins -->
       <div v-if="tab === 'installed'">
         <p v-if="pluginsPath" class="text-sm text-gray-300 mb-1 break-all">{{ $getString('MessagePluginsDirectory', [pluginsPath]) }}</p>
-        <p v-if="devPluginsPath" class="text-sm text-gray-300 mb-1 break-all">{{ $getString('MessagePluginsDevDirectory', [devPluginsPath]) }}</p>
+        <p v-if="devPluginsPath" class="text-sm text-gray-300 mb-1 break-all">
+          {{ $getString('MessagePluginsDevDirectory', [devPluginsPath]) }}
+          <span v-if="devPluginsWatched">{{ $strings.MessagePluginsDevReload }}</span>
+        </p>
         <p class="text-sm text-gray-300 mb-1">{{ $strings.MessagePluginPermissionsHelp }}</p>
         <p v-if="hasPermissionModel === false" class="text-sm text-warning border border-warning/50 rounded-md px-3 py-2 my-4">{{ $strings.MessagePluginsNoPermissionModel }}</p>
         <p v-if="loadError" class="text-sm text-error border border-error/50 rounded-md px-3 py-2 my-4 break-words">{{ loadError }}</p>
@@ -112,6 +115,7 @@ export default {
       loading: false,
       pluginsPath: null,
       devPluginsPath: null,
+      devPluginsWatched: false,
       loadError: null,
       /** null until loaded */
       hasPermissionModel: null,
@@ -198,6 +202,7 @@ export default {
         const data = await this.$axios.$get('/api/plugins')
         this.pluginsPath = data.pluginsPath
         this.devPluginsPath = data.devPluginsPath || null
+        this.devPluginsWatched = !!data.devPluginsWatched
         this.loadError = data.loadError || null
         this.hasPermissionModel = data.hasPermissionModel !== false
         this.plugins = data.plugins || []

@@ -1,9 +1,15 @@
+// @ts-check
 /**
  * Example metadata provider plugin, written for plugin API version 1. See ../README.md for the plugin API.
  *
  * "Open Library (example plugin)" is listed as a provider in Match and in cover search while the plugin runs.
  */
 
+/**
+ * @typedef {import('../sdk/audiobookshelf-plugin').PluginHooks} Hooks
+ */
+
+/** @type {Hooks['init']} */
 module.exports.init = async (context) => {
   context.log.info('Started')
 }
@@ -11,10 +17,7 @@ module.exports.init = async (context) => {
 /**
  * Called when a user searches with one of the plugin's metadata providers
  *
- * @param {Object} context plugin API. context.signal aborts when the search times out.
- * @param {string} providerName name from "metadataProviders" in manifest.json
- * @param {{ title: string, author: string|null, isbn: string|null, asin: string|null, mediaType: string }} query
- * @returns {Promise<Object[]>} matches, in the format of custom metadata providers
+ * @type {Hooks['onMetadataSearch']}
  */
 module.exports.onMetadataSearch = async (context, providerName, query) => {
   const { searchUrl, maxResults } = context.getConfig()
