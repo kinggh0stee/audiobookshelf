@@ -1,3 +1,12 @@
+const Path = require('path')
+const fs = require('../../libs/fsExtra')
+
+/** Hooks a plugin can export, other than init */
+const OPTIONAL_HOOKS = ['shutdown', 'onAction', 'onConfigSave', 'onPanel', 'onJob', 'onRequest', 'onMetadataSearch', 'onUserConfigSave', 'onPage', 'onPageAction']
+const HOOK_NAMES = ['init', ...OPTIONAL_HOOKS]
+const CRASH_WINDOW_MS = 10 * 60 * 1000
+/** Folder in the plugins folder with a data folder for each plugin */
+const DATA_FOLDER_NAME = '.data'
 /** Prefix of the ids of plugin metadata providers: plugin-{pluginId}-{providerName} */
 const METADATA_PROVIDER_PREFIX = 'plugin-'
 
@@ -7,6 +16,12 @@ const BACKUP_TEMP_PREFIX = '.backup-'
 const DOWNLOAD_TEMP_PREFIX = '.download-'
 
 const isPlainObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value)
+
+/**
+ * @param {string} path
+ * @returns {Promise<string>} the real path, or the resolved path when it does not exist
+ */
+const realpathOrResolve = (path) => fs.realpath(path).catch(() => Path.resolve(path))
 
 class TimeoutError extends Error {}
 class PluginStoppedError extends Error {}
@@ -37,11 +52,16 @@ function withTimeout(promise, ms, message) {
 }
 
 module.exports = {
+  OPTIONAL_HOOKS,
+  HOOK_NAMES,
+  CRASH_WINDOW_MS,
+  DATA_FOLDER_NAME,
   METADATA_PROVIDER_PREFIX,
   INSTALL_TEMP_PREFIX,
   BACKUP_TEMP_PREFIX,
   DOWNLOAD_TEMP_PREFIX,
   isPlainObject,
+  realpathOrResolve,
   TimeoutError,
   PluginStoppedError,
   formatDuration,

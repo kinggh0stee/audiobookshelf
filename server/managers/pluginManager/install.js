@@ -2,6 +2,7 @@ const Path = require('path')
 const fs = require('../../libs/fsExtra')
 const Logger = require('../../Logger')
 const Database = require('../../Database')
+const { getUnapprovedPermissions, mergePermissions, describePermissions } = require('../../utils/pluginManifest')
 const { PluginError } = require('../../utils/pluginError')
 const { INSTALL_TEMP_PREFIX, BACKUP_TEMP_PREFIX, DOWNLOAD_TEMP_PREFIX } = require('./shared')
 
@@ -26,15 +27,19 @@ class PluginManagerInstall {
   /**
    * Install or update a plugin from a folder with its files, approve it and start it.
    * An update that fails to start is rolled back to the previous version.
+   * A plugin that needs permissions the root user has not approved is installed but not approved:
+   * it waits for approval on the Plugins page.
    *
    * @param {string} folderPath folder with manifest.json and index.js, in the plugins folder (see createTempFolder). It is moved.
    * @param {Object} options
    * @param {import('../../models/Plugin').PluginSource|null} options.source
    * @param {(existing: PluginEntry|null) => void} [options.checkExisting] throws to refuse replacing the installed plugin
-   * @returns {Promise<{ plugin: PluginEntry, message: string|null }>}
+   * @param {import('../../utils/pluginManifest').PluginPermissions|null} [options.approvedPermissions] permissions the root user saw and approved when installing.
+   * The permissions of the installed version, if it was approved, are approved too.
+   * @returns {Promise<{ plugin: PluginEntry, message: string|null, needsApproval: boolean }>}
    * @throws {PluginError}
    */
-  installPluginFromFolder(folderPath, { source = null, checkExisting = null } = {}) {
+  installPluginFromFolder(folderPath, { source = null, checkExisting = null, approvedPermissions = null } = {}) {
     return this.runExclusive(async () => {
       let manifest = null
       try {
@@ -60,6 +65,11 @@ class PluginManagerInstall {
         }
       } else if (await fs.pathExists(targetPath)) {
         throw new PluginError(409, `The plugins folder already has a folder named "${manifest.id}"`)
+      }
+
+      let acceptedPermissions = approvedPermissions
+      if (existing?.manifest && existing.hash && existing.instance?.approvedHash === existing.hash) {
+        acceptedPermissions = mergePermissions(acceptedPermissions, existing.manifest.permissions)
       }
 
       const previousRecord = await Database.pluginModel.findByPk(manifest.id)
@@ -100,13 +110,19 @@ class PluginManagerInstall {
       }
 
       const plugin = await this.discover({ basePath: Path.dirname(targetPath), dirname: Path.basename(targetPath), isDev: false })
-      if (plugin.status !== 'failed') {
+      const unapprovedPermissions = plugin.status !== 'failed' ? getUnapprovedPermissions(plugin.manifest.permissions, acceptedPermissions) : null
+      if (unapprovedPermissions) {
+        // Installed, but not approved: the root user approves its permissions on the Plugins page
+        await this.saveRecord(plugin, { isEnabled: true, source })
+        plugin.status = this.getStoppedStatus(plugin)
+        Logger.info(`[PluginManager] Plugin "${manifest.name}" v${manifest.version} needs permissions that were not approved: ${describePermissions(unapprovedPermissions)}`)
+      } else if (plugin.status !== 'failed') {
         await this.saveRecord(plugin, { isEnabled: true, approvedHash: plugin.hash, source })
         plugin.status = 'disabled'
         await this.start(plugin)
       }
 
-      if (plugin.status !== 'running' && existing) {
+      if (plugin.status !== 'running' && existing && !unapprovedPermissions) {
         const error = plugin.error
         await this.cleanUp(plugin)
         await restorePrevious()
@@ -121,10 +137,13 @@ class PluginManagerInstall {
       Logger.info(`[PluginManager] ${existing ? 'Updated' : 'Installed'} plugin "${manifest.name}" v${manifest.version}${source ? ` from "${source.repositoryName}"` : ''}`)
       this.notifyPluginsChanged()
 
-      return {
-        plugin,
-        message: plugin.status === 'running' ? null : `The plugin was installed but failed to start: ${plugin.error}`
+      let message = null
+      if (unapprovedPermissions) {
+        message = `"${manifest.name}" v${manifest.version} was installed, but it needs permissions that were not approved: ${describePermissions(unapprovedPermissions)}. Check them and approve the plugin to start it.`
+      } else if (plugin.status !== 'running') {
+        message = `The plugin was installed but failed to start: ${plugin.error}`
       }
+      return { plugin, message, needsApproval: !!unapprovedPermissions }
     })
   }
 }

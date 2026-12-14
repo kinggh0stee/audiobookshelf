@@ -83,12 +83,17 @@ describe('PluginController', () => {
     })
     onAction = sinon.stub().resolves({ message: 'Done' })
     onConfigSave = sinon.stub().resolves()
+    const pluginModule = { init: () => {}, onAction, onConfigSave }
     plugin = {
       dirname: 'example',
       path: '/plugins/example',
       isDev: false,
       manifest,
-      module: { init: () => {}, onAction, onConfigSave },
+      module: pluginModule,
+      hooks: new Set(Object.keys(pluginModule)),
+      process: null,
+      crashTimes: [],
+      restartTimer: null,
       instance: await Database.pluginModel.create({ id: PLUGIN_ID, name: 'example', version: '1.0.0', config: null, isEnabled: true, approvedHash: 'a'.repeat(64) }),
       hash: 'a'.repeat(64),
       status: 'running',
@@ -102,7 +107,7 @@ describe('PluginController', () => {
     PluginManager.enabled = true
     PluginManager.pluginsPath = '/plugins'
     PluginManager.loadError = null
-    PluginManager.plugins = [plugin, { dirname: 'broken', path: '/plugins/broken', isDev: false, manifest: null, module: null, instance: null, hash: null, status: 'failed', error: 'manifest.json not found', subscriptions: [], runId: 0, jobTasks: [], runningJobs: new Map(), hookControllers: new Set() }]
+    PluginManager.plugins = [plugin, { dirname: 'broken', path: '/plugins/broken', isDev: false, manifest: null, module: null, instance: null, hash: null, status: 'failed', error: 'manifest.json not found', subscriptions: [], runId: 0, jobTasks: [], runningJobs: new Map(), hookControllers: new Set(), hooks: new Set(), process: null, crashTimes: [], restartTimer: null }]
   })
 
   afterEach(async () => {
@@ -359,6 +364,10 @@ describe('PluginController', () => {
         isDev: false,
         manifest,
         module: hooks,
+        hooks: new Set(Object.keys(hooks)),
+        process: null,
+        crashTimes: [],
+        restartTimer: null,
         instance: await Database.pluginModel.create({ id: FEATURE_ID, name: 'features', version: '1.0.0', isEnabled: true, approvedHash: 'b'.repeat(64) }),
         hash: 'b'.repeat(64),
         status: 'running',
@@ -568,6 +577,142 @@ describe('PluginController', () => {
         await PluginController.updateUserConfig({ user, params: { id: PLUGIN_ID }, body: { config: {} } }, res)
         expect(res.statusCode).to.equal(404)
       })
+    })
+  })
+  describe('pages', () => {
+    const PAGES_ID = '3a7b9c1d-2e4f-4a6b-8c0d-1e2f3a4b5c6d'
+    let pageHooks
+    let rootUser
+
+    const makeReq = (reqUser, page, extra = {}) => ({ user: reqUser, params: { id: PAGES_ID, page }, query: {}, body: {}, ...extra })
+
+    beforeEach(async () => {
+      rootUser = await Database.userModel.create({ username: 'root', pash: 'hash', type: 'root', isActive: true, permissions: Database.userModel.getDefaultPermissionsForUserType('root'), bookmarks: [], extraData: {} })
+      const { manifest, errors } = validatePluginManifest({
+        id: PAGES_ID,
+        name: 'pages',
+        version: '1.0.0',
+        apiVersion: 1,
+        pages: [
+          { name: 'overview', label: 'Overview', access: 'user', icon: 'list' },
+          { name: 'admin', label: 'Admin' },
+          { name: 'root', label: 'Root', access: 'root' }
+        ]
+      })
+      expect(errors).to.deep.equal([])
+      pageHooks = {
+        init: () => {},
+        onPage: sinon.stub().callsFake((context, pageName, request) => ({
+          title: `${pageName} for ${context.user.username} (${request.language})`,
+          blocks: [
+            { type: 'form', name: 'save', formFields: [{ name: 'count', type: 'number', label: 'Count', min: 1 }] },
+            { type: 'buttons', buttons: [{ name: 'go', label: 'Go', data: { from: 'page' } }] }
+          ]
+        })),
+        onPageAction: sinon.stub().resolves({ message: 'Saved' })
+      }
+      PluginManager.plugins.push({
+        dirname: 'pages',
+        path: '/plugins/pages',
+        isDev: false,
+        manifest,
+        module: pageHooks,
+        hooks: new Set(Object.keys(pageHooks)),
+        process: null,
+        crashTimes: [],
+        restartTimer: null,
+        instance: await Database.pluginModel.create({ id: PAGES_ID, name: 'pages', version: '1.0.0', isEnabled: true, approvedHash: 'c'.repeat(64) }),
+        hash: 'c'.repeat(64),
+        status: 'running',
+        error: null,
+        subscriptions: [],
+        runId: 1,
+        jobTasks: [],
+        runningJobs: new Map(),
+        hookControllers: new Set()
+      })
+    })
+
+    it('should give the page content to users the page is for', async () => {
+      let res = makeRes()
+      await PluginController.getPage(makeReq(user, 'overview', { query: { language: 'de' } }), res)
+      expect(res.statusCode).to.equal(200)
+      expect(res.body.plugin).to.deep.equal({ id: PAGES_ID, name: 'pages' })
+      expect(res.body.page).to.deep.equal({ name: 'overview', label: 'Overview', labelKey: null, icon: 'list' })
+      expect(res.body.content.title).to.equal('overview for user (de)')
+      expect(res.body.content.blocks.map((block) => block.type)).to.deep.equal(['form', 'buttons'])
+
+      res = makeRes()
+      await PluginController.getPage(makeReq(user, 'admin'), res)
+      expect(res.statusCode).to.equal(403)
+      res = makeRes()
+      await PluginController.getPage(makeReq(adminUser, 'admin'), res)
+      expect(res.statusCode).to.equal(200)
+      res = makeRes()
+      await PluginController.getPage(makeReq(adminUser, 'root'), res)
+      expect(res.statusCode).to.equal(403)
+      res = makeRes()
+      await PluginController.getPage(makeReq(rootUser, 'root'), res)
+      expect(res.statusCode).to.equal(200)
+      res = makeRes()
+      await PluginController.getPage(makeReq(rootUser, 'missing'), res)
+      expect(res.statusCode).to.equal(404)
+      expect(res.body).to.equal('Plugin page not found')
+    })
+
+    it('should not open pages of plugins that are not running', async () => {
+      PluginManager.getPlugin(PAGES_ID).status = 'disabled'
+      const res = makeRes()
+      await PluginController.getPage(makeReq(rootUser, 'overview'), res)
+      expect(res.statusCode).to.equal(404)
+    })
+
+    it('should run page actions with checked values', async () => {
+      let res = makeRes()
+      await PluginController.runPageAction(makeReq(user, 'overview', { body: { action: 'save', values: { count: 0 } } }), res)
+      expect(res.statusCode).to.equal(400)
+      expect(res.body).to.equal('"Count" must be at least 1')
+      expect(pageHooks.onPageAction.called).to.be.false
+
+      res = makeRes()
+      await PluginController.runPageAction(makeReq(user, 'overview', { body: { action: 'save', values: { count: '3' } } }), res)
+      expect(res.statusCode).to.equal(200)
+      expect(res.body).to.deep.equal({ message: 'Saved' })
+      const [context, pageName, action, data] = pageHooks.onPageAction.lastCall.args
+      expect([pageName, action, data]).to.deep.equal(['overview', 'save', { count: 3 }])
+      expect(context.user).to.deep.equal({ id: user.id, username: 'user', type: 'user' })
+
+      res = makeRes()
+      await PluginController.runPageAction(makeReq(user, 'overview', { body: { action: 'go', values: { from: 'client' } } }), res)
+      expect(res.statusCode).to.equal(200)
+      expect(pageHooks.onPageAction.lastCall.args[3]).to.deep.equal({ from: 'page' })
+
+      res = makeRes()
+      await PluginController.runPageAction(makeReq(user, 'overview', { body: { action: 'delete' } }), res)
+      expect(res.statusCode).to.equal(404)
+      res = makeRes()
+      await PluginController.runPageAction(makeReq(user, 'admin', { body: { action: 'go' } }), res)
+      expect(res.statusCode).to.equal(403)
+    })
+
+    it('should send errors of the plugin as status codes', async () => {
+      pageHooks.onPageAction.resolves({ error: 'Not now' })
+      let res = makeRes()
+      await PluginController.runPageAction(makeReq(user, 'overview', { body: { action: 'go' } }), res)
+      expect(res.statusCode).to.equal(400)
+      expect(res.body).to.equal('Not now')
+
+      pageHooks.onPageAction.rejects(new Error('boom'))
+      res = makeRes()
+      await PluginController.runPageAction(makeReq(user, 'overview', { body: { action: 'go' } }), res)
+      expect(res.statusCode).to.equal(500)
+      expect(res.body).to.equal('Plugin page action failed')
+
+      pageHooks.onPage.returns({ blocks: 'not an array' })
+      res = makeRes()
+      await PluginController.getPage(makeReq(user, 'overview'), res)
+      expect(res.statusCode).to.equal(500)
+      expect(res.body).to.equal('Plugin returned an invalid page')
     })
   })
 })

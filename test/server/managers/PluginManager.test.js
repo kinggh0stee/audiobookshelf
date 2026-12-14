@@ -22,6 +22,8 @@ const AbortSignalClass = new AbortController().signal.constructor
 const PLUGIN_ID = 'e6205690-916c-4add-9a2b-2548266996ef'
 const PLUGIN_ID_2 = '0f5c2a4e-3b1d-4c55-9a77-6a0d8f1c2b3e'
 const randomPluginId = () => crypto.randomUUID()
+/** Normalized permissions of a plugin with full access, which runs inside the server */
+const FULL_ACCESS = { network: [], events: [], libraryItems: false, users: false, fullAccess: true }
 
 /**
  * index.js used by test plugins. Records hook calls on global.__pluginTestCalls[pluginName]
@@ -430,7 +432,7 @@ module.exports.onConfigSave = async (context, config) => {
     it('getPluginsForUser should filter extensions by account type and leave out config', () => {
       const forUser = PluginManager.getPluginsForUser(user)
       expect(forUser).to.have.length(1)
-      expect(forUser[0]).to.have.keys(['id', 'name', 'version', 'strings', 'hasUserConfig', 'extensions'])
+      expect(forUser[0]).to.have.keys(['id', 'name', 'version', 'strings', 'hasUserConfig', 'extensions', 'pages'])
       expect(forUser[0].extensions.map((e) => e.name)).to.deep.equal(['report'])
       expect(forUser[0].extensions[0]).to.not.have.property('restrictToAccountTypes')
 
@@ -658,7 +660,7 @@ module.exports.onConfigSave = async (context, config) => {
 
   describe('lifecycle', () => {
     it('disablePlugin should call shutdown, stop event handlers and keep the plugin stopped after a restart', async () => {
-      await writePlugin('example', exampleManifest({ apiVersion: 1 }))
+      await writePlugin('example', exampleManifest({ apiVersion: 1, permissions: { fullAccess: true } }))
       await PluginManager.init({ pluginsPath, enabled: true })
 
       const plugin = await PluginManager.disablePlugin(PLUGIN_ID)
@@ -810,7 +812,8 @@ module.exports.onConfigSave = async (context, config) => {
   })
 
   describe('plugin API v1', () => {
-    const v1Manifest = (overrides = {}) => exampleManifest({ apiVersion: 1, ...overrides })
+    // With full access the plugin runs inside the server, where the test can see its calls
+    const v1Manifest = (overrides = {}) => exampleManifest({ apiVersion: 1, permissions: { fullAccess: true }, ...overrides })
     const getContext = (name = 'example') => calls(name, 'init')[0].args[0]
 
     it('should give the stable API instead of server internals', async () => {
@@ -819,7 +822,7 @@ module.exports.onConfigSave = async (context, config) => {
 
       const context = getContext()
       expect(context.apiVersion).to.equal(1)
-      expect(context.plugin).to.deep.equal({ id: PLUGIN_ID, name: 'example', version: '1.0.0', path: Path.join(pluginsPath, 'example'), isDev: false })
+      expect(context.plugin).to.deep.equal({ id: PLUGIN_ID, name: 'example', version: '1.0.0', path: Path.join(pluginsPath, 'example'), dataPath: Path.join(pluginsPath, '.data', PLUGIN_ID), isDev: false })
       expect(context.Database).to.be.undefined
       expect(context.pluginInstance).to.be.undefined
       expect(context.internals.Database).to.equal(Database)
@@ -977,9 +980,10 @@ module.exports.onConfigSave = async (context, config) => {
 
     it('should install, approve and start a new plugin', async () => {
       const folder = await writeInstallFolder(exampleManifest())
-      const { plugin, message } = await PluginManager.installPluginFromFolder(folder, { source })
+      const { plugin, message, needsApproval } = await PluginManager.installPluginFromFolder(folder, { source, approvedPermissions: FULL_ACCESS })
 
       expect(message).to.be.null
+      expect(needsApproval).to.be.false
       expect(plugin.status).to.equal('running')
       expect(plugin.path).to.equal(Path.join(pluginsPath, PLUGIN_ID))
       expect(await fs.readdir(pluginsPath)).to.deep.equal([PLUGIN_ID])
@@ -1027,7 +1031,7 @@ module.exports.onConfigSave = async (context, config) => {
 
     it('should keep a new plugin that fails to start and say why', async () => {
       const folder = await writeInstallFolder(exampleManifest(), 'module.exports.init = () => { throw new Error("needs setup") }\nmodule.exports.onAction = () => {}')
-      const { plugin, message } = await PluginManager.installPluginFromFolder(folder, { source })
+      const { plugin, message } = await PluginManager.installPluginFromFolder(folder, { source, approvedPermissions: FULL_ACCESS })
       expect(plugin.status).to.equal('failed')
       expect(message).to.match(/needs setup/)
       expect(PluginManager.getPlugin(PLUGIN_ID)).to.equal(plugin)
@@ -1109,6 +1113,8 @@ for (const hook of ['onAction', 'onPanel', 'onJob', 'onRequest', 'onMetadataSear
       ],
       metadataProviders: [{ name: 'catalog', label: 'Local catalog' }],
       localization: { de: { LabelInfo: 'Info (de)', LabelOther: 'Andere' }, 'de-at': { LabelInfo: 'Info (at)' } },
+      // Runs inside the server, where the test can see its calls
+      permissions: { fullAccess: true },
       ...overrides
     })
 
@@ -1541,6 +1547,49 @@ for (const hook of ['onAction', 'onPanel', 'onJob', 'onRequest', 'onMetadataSear
       await waitForWebhooks(1)
       expect(webhookBodies).to.deep.equal([{ event: 'finished', userId: 'u1', username: 'reader', libraryItemId: 'li1', episodeId: null, title: 'A Book' }])
       expect(webhookAuthorizations).to.deep.equal([null])
+    })
+
+    it('should give reports saved by version 1.0.0 an id when it starts', async () => {
+      const oldReport = { libraryItemId: 'li1', libraryId: 'lib1', title: 'A Book', issue: 'audio', details: null, userId: 'u1', username: 'reader', createdAt: 1 }
+      await approveInDb(exampleId, PluginManager.getPlugin(exampleId).hash, { extraData: { reports: [oldReport] } })
+      await PluginManager.reloadPlugin(exampleId)
+      const plugin = PluginManager.getLoadedPlugin(exampleId)
+      expect(plugin.instance.extraData.reports).to.have.length(1)
+      expect(plugin.instance.extraData.reports[0]).to.include(oldReport)
+      expect(plugin.instance.extraData.reports[0].id).to.match(/^[0-9a-f-]{36}$/)
+
+      const { content } = await PluginManager.getPageContent(plugin, plugin.manifest.pages[0], { id: 'a1', username: 'admin', type: 'admin' })
+      expect(content.blocks[1].rows[0].id).to.equal(plugin.instance.extraData.reports[0].id)
+    })
+
+    it('should list reports on its page and resolve them there', async () => {
+      const plugin = PluginManager.getLoadedPlugin(exampleId)
+      const page = plugin.manifest.pages[0]
+      const admin = { id: 'a1', username: 'admin', type: 'admin', isAdminOrUp: true, isRoot: false }
+      const user = { id: 'u1', username: 'reader', type: 'user' }
+      const libraryItem = { id: 'li1', toOldJSONExpanded: () => ({ id: 'li1', libraryId: 'lib1', media: { metadata: { title: 'A Book' } } }) }
+      await PluginManager.runAction(plugin, PluginManager.getExtension(plugin, 'reportItem'), { user, libraryItem }, { issue: 'audio', details: 'x'.repeat(400) })
+
+      const { content } = await PluginManager.getPageContent(plugin, page, admin, { language: 'de' })
+      expect(content.title).to.equal('Problemmeldungen')
+      expect(content.blocks.map((block) => block.type)).to.deep.equal(['stats', 'table', 'buttons', 'heading', 'text'])
+      expect(content.blocks[0].items.map((item) => item.value)).to.deep.equal(['1', '1', '1'])
+      const [row] = content.blocks[1].rows
+      expect(row.cells.slice(1)).to.deep.equal(['A Book', 'audio', 'reader', `${'x'.repeat(299)}…`])
+      expect(content.blocks[4]).to.include({ style: 'warning' })
+
+      // With a webhook URL the page has a form to test it
+      await PluginManager.saveConfig(plugin, { webhookUrl, notifyOnFinished: false })
+      const tested = await PluginManager.runPageAction(plugin, page, admin, { action: 'testWebhook', values: { message: 'Hello' } })
+      expect(tested).to.deep.equal({ success: true, message: 'Test sent' })
+      expect(webhookBodies.at(-1)).to.deep.equal({ event: 'test', message: 'Hello', username: 'admin' })
+
+      const resolved = await PluginManager.runPageAction(plugin, page, admin, { action: 'resolve', rowId: row.id })
+      expect(resolved).to.deep.equal({ success: true, message: 'Report resolved' })
+      expect(plugin.instance.extraData.reports).to.deep.equal([])
+      // The row is no longer on the page, so its action cannot run again
+      const again = await PluginManager.runPageAction(plugin, page, admin, { action: 'resolve', rowId: row.id })
+      expect(again.status).to.equal(404)
     })
   })
 })
