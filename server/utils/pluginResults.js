@@ -336,6 +336,9 @@ function findPageAction(page, actionName, rowId) {
 }
 
 module.exports = {
+  PAGE_BLOCK_TYPES,
+  PAGE_TEXT_STYLES,
+  PAGE_BUTTON_STYLES,
   PANEL_MAX_ROWS,
   PANEL_MAX_LINKS,
   MAX_METADATA_MATCHES,

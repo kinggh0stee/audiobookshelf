@@ -174,6 +174,13 @@ describe('PluginController', () => {
       expect(res.body.plugins).to.have.length(1)
       expect(res.body.plugins[0].extensions.map((e) => e.name)).to.deep.equal(['report'])
     })
+
+    it('should say what plugins can add to clients', async () => {
+      const res = makeRes()
+      await PluginController.getExtensions({ user, query: {} }, res)
+      expect(res.body.capabilities).to.deep.equal(PluginManager.getCapabilities())
+      expect(res.body.capabilities.extensionTargets).to.include('item.detail.actions')
+    })
   })
 
   describe('lifecycle routes', () => {
@@ -214,6 +221,21 @@ describe('PluginController', () => {
         ['example', true],
         ['broken', false]
       ])
+      expect(res.body.devPluginsWatched).to.be.false
+    })
+
+    it('should say whether development plugins reload when their files change', async () => {
+      PluginManager.devPluginsPath = '/dev-plugins'
+      PluginManager.devWatcher = { close: () => {} }
+      try {
+        const res = makeRes()
+        await PluginController.getAll({ user: adminUser }, res)
+        expect(res.body.devPluginsPath).to.equal('/dev-plugins')
+        expect(res.body.devPluginsWatched).to.be.true
+      } finally {
+        PluginManager.devPluginsPath = null
+        PluginManager.devWatcher = null
+      }
     })
 
     it('should include why no plugins were loaded', async () => {
@@ -223,6 +245,37 @@ describe('PluginController', () => {
       await PluginController.getAll({ user: adminUser }, res)
       expect(res.body.loadError).to.equal(PluginManager.loadError)
       expect(res.body.plugins).to.deep.equal([])
+    })
+  })
+
+  describe('logs', () => {
+    afterEach(() => PluginManager.logs.clearAll())
+
+    it('should give the plugin log lines, or only newer ones', async () => {
+      const first = PluginManager.logs.add(PLUGIN_ID, 'info', 'first', 'plugin')
+      PluginManager.logs.add(PLUGIN_ID_UNKNOWN, 'info', 'other plugin', 'plugin')
+      const second = PluginManager.logs.add(PLUGIN_ID, 'error', 'second', 'server')
+
+      let res = makeRes()
+      await PluginController.getLogs({ user: adminUser, plugin, query: {} }, res)
+      expect(res.body.entries).to.deep.equal([first, second])
+      expect(res.body.maxEntries).to.equal(PluginManager.logs.maxEntries)
+
+      res = makeRes()
+      await PluginController.getLogs({ user: adminUser, plugin, query: { after: String(first.id) } }, res)
+      expect(res.body.entries).to.deep.equal([second])
+
+      res = makeRes()
+      await PluginController.getLogs({ user: adminUser, plugin, query: { after: 'x' } }, res)
+      expect(res.body.entries).to.have.length(2)
+    })
+
+    it('should clear the plugin log lines', async () => {
+      PluginManager.logs.add(PLUGIN_ID, 'info', 'first', 'plugin')
+      const res = makeRes()
+      await PluginController.clearLogs({ user: adminUser, plugin }, res)
+      expect(res.statusCode).to.equal(200)
+      expect(PluginManager.logs.get(PLUGIN_ID)).to.deep.equal([])
     })
   })
 

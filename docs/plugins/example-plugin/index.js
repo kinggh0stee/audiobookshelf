@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Example audiobookshelf plugin, written for plugin API version 1. See ../README.md for the plugin API.
  *
@@ -7,12 +8,21 @@
 
 const crypto = require('crypto')
 
+/**
+ * Types of the plugin API, for editors and type checking. They are not needed to run the plugin.
+ *
+ * @typedef {import('../sdk/audiobookshelf-plugin').PluginHooks} Hooks
+ * @typedef {import('../sdk/audiobookshelf-plugin').PluginContext} PluginContext
+ * @typedef {import('../sdk/audiobookshelf-plugin').ActionContext} ActionContext
+ * @typedef {import('../sdk/audiobookshelf-plugin').PageBlock} PageBlock
+ */
+
 const MAX_REPORTS = 500
 
 /**
  * POST json to the configured webhook. Errors are logged, never thrown.
  *
- * @param {Object} context plugin API
+ * @param {PluginContext} context plugin API
  * @param {Object} body
  * @param {AbortSignal} [signal] context.signal in hooks: stops waiting when the hook times out or the plugin stops
  * @returns {Promise<boolean>} true if sent
@@ -39,7 +49,7 @@ async function sendWebhook(context, body, signal) {
 }
 
 /**
- * @param {Object} context plugin API
+ * @param {PluginContext} context plugin API
  * @returns {Object[]} all reports, oldest first
  */
 function getReports(context) {
@@ -59,7 +69,7 @@ function clip(text, maxLength) {
 /**
  * Send the reports made since the last summary to the webhook
  *
- * @param {Object} context plugin API
+ * @param {PluginContext} context plugin API
  * @returns {Promise<{ message?: string, error?: string }>}
  */
 async function sendSummary(context) {
@@ -76,7 +86,7 @@ async function sendSummary(context) {
 /**
  * Save a report from a user and send it to the webhook
  *
- * @param {Object} context plugin API of the onAction hook
+ * @param {ActionContext} context plugin API of the onAction hook
  * @param {Object} report
  */
 async function addReport(context, report) {
@@ -99,7 +109,7 @@ async function addReport(context, report) {
 /**
  * Called when the plugin starts: when the server starts, and when the plugin is enabled, reloaded or updated
  *
- * @param {Object} context plugin API
+ * @type {Hooks['init']}
  */
 module.exports.init = async (context) => {
   // Reports saved by version 1.0.0 have no id, which the reports page needs to resolve them
@@ -142,7 +152,7 @@ module.exports.init = async (context) => {
  * Called when the plugin stops: when it is disabled, reloaded, updated or uninstalled, and when the server stops.
  * Event handlers and scheduled jobs are removed for you. Stop your own timers and close connections here.
  *
- * @param {Object} context plugin API
+ * @type {Hooks['shutdown']}
  */
 module.exports.shutdown = async (context) => {
   context.log.info('Stopped')
@@ -151,11 +161,7 @@ module.exports.shutdown = async (context) => {
 /**
  * Called when a user clicks one of the plugin's extensions
  *
- * @param {Object} context plugin API, with `user`, `userConfig` and what the extension is used on, e.g. `libraryItem`
- * @param {string} actionName extension name from manifest.json
- * @param {string} target extension target
- * @param {Object} data values from the extension prompt
- * @returns {Promise<{ message?: string, error?: string }>}
+ * @type {Hooks['onAction']}
  */
 module.exports.onAction = async (context, actionName, target, data) => {
   const { libraryItem, episode, library } = context
@@ -202,9 +208,7 @@ module.exports.onAction = async (context, actionName, target, data) => {
 /**
  * Called when the item page shows a panel of the plugin ("item.detail.panel" extensions)
  *
- * @param {Object} context plugin API, with `user` and `libraryItem`
- * @param {string} extensionName
- * @returns {Promise<Object|null>} the panel, or null to show nothing
+ * @type {Hooks['onPanel']}
  */
 module.exports.onPanel = async (context, extensionName) => {
   if (extensionName !== 'reportsPanel') return null
@@ -224,9 +228,7 @@ module.exports.onPanel = async (context, extensionName) => {
 /**
  * Called on the schedule of a job in manifest.json, or when an admin clicks "Run now"
  *
- * @param {Object} context plugin API
- * @param {string} jobName
- * @returns {Promise<{ message?: string, error?: string }>} shown as the result of the last run
+ * @type {Hooks['onJob']}
  */
 module.exports.onJob = async (context, jobName) => {
   if (jobName !== 'reportSummary') return { error: `Unknown job "${jobName}"` }
@@ -237,9 +239,7 @@ module.exports.onJob = async (context, jobName) => {
 /**
  * Called for requests to the plugin's API routes, /api/plugins/{id}/routes/...
  *
- * @param {Object} context plugin API, with `user` who sent the request
- * @param {Object} request { method, path, route, params, query, body, headers }
- * @returns {Promise<{ status?: number, body?: any }|undefined>} the response, sent as JSON
+ * @type {Hooks['onRequest']}
  */
 module.exports.onRequest = async (context, request) => {
   if (request.method === 'GET' && request.route === '/reports') {
@@ -263,10 +263,7 @@ module.exports.onRequest = async (context, request) => {
  * Called when a user opens one of the plugin's pages ("pages" in manifest.json), and again before each action on it.
  * The web app shows the blocks as plain text, in the same style as its own pages.
  *
- * @param {Object} context plugin API, with `user` who opened the page
- * @param {string} pageName page name from manifest.json
- * @param {{ language: string|null }} request language of the web app, e.g. "de"
- * @returns {Promise<{ title?: string, blocks: Object[] }>}
+ * @type {Hooks['onPage']}
  */
 module.exports.onPage = async (context, pageName, request) => {
   if (pageName !== 'reports') return { blocks: [{ type: 'text', text: `Unknown page "${pageName}"`, style: 'error' }] }
@@ -275,6 +272,7 @@ module.exports.onPage = async (context, pageName, request) => {
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000
   const { webhookUrl } = context.getConfig()
 
+  /** @type {PageBlock[]} */
   const blocks = [
     {
       type: 'stats',
@@ -333,11 +331,7 @@ module.exports.onPage = async (context, pageName, request) => {
  * The server first calls onPage for the user and checks that the action is on the page, and checks form values.
  * The web app shows the message or error, then loads the page again.
  *
- * @param {Object} context plugin API, with `user` who ran the action
- * @param {string} pageName
- * @param {string} actionName name of the form, button or row action
- * @param {Object} data form values, the button's data, or { rowId } for a row action
- * @returns {Promise<{ message?: string, error?: string }>}
+ * @type {Hooks['onPageAction']}
  */
 module.exports.onPageAction = async (context, pageName, actionName, data) => {
   if (actionName === 'resolve') {
@@ -369,8 +363,7 @@ module.exports.onPageAction = async (context, pageName, actionName, data) => {
 /**
  * Called when an admin saves the plugin settings while the plugin is running. Return { error } to reject them.
  *
- * @param {Object} context plugin API
- * @param {Object} config validated settings
+ * @type {Hooks['onConfigSave']}
  */
 module.exports.onConfigSave = async (context, config) => {
   if (config.webhookUrl) {
