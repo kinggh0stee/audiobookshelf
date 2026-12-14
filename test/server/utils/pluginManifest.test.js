@@ -1,5 +1,5 @@
 const { expect } = require('chai')
-const { validatePluginManifest, validateFormValues, getDefaultFormValues, DEFAULT_TEXT_MAX_LENGTH, TEXT_MAX_LENGTH_LIMIT } = require('../../../server/utils/pluginManifest')
+const { validatePluginManifest, validateFormValues, getDefaultFormValues, redactSecrets, DEFAULT_TEXT_MAX_LENGTH, TEXT_MAX_LENGTH_LIMIT, DEFAULT_MAX_ITEMS } = require('../../../server/utils/pluginManifest')
 
 const PLUGIN_ID = 'e6205690-916c-4add-9a2b-2548266996ef'
 
@@ -26,9 +26,25 @@ describe('pluginManifest', () => {
         repositoryUrl: null,
         documentationUrl: null,
         requiredServerVersion: null,
+        apiVersion: 0,
+        localization: null,
         config: null,
-        extensions: []
+        userConfig: null,
+        extensions: [],
+        jobs: [],
+        routes: [],
+        metadataProviders: []
       })
+    })
+
+    it('should accept supported plugin API versions only', () => {
+      expect(validatePluginManifest(baseManifest({ apiVersion: 1 })).manifest.apiVersion).to.equal(1)
+      expect(validatePluginManifest(baseManifest({ apiVersion: 0 })).manifest.apiVersion).to.equal(0)
+      for (const apiVersion of [2, '1', 1.5, -1]) {
+        const { manifest, errors } = validatePluginManifest(baseManifest({ apiVersion }))
+        expect(manifest).to.be.null
+        expect(errors[0]).to.match(/"apiVersion" .* is not supported by this server, which supports 0, 1/)
+      }
     })
 
     it('should reject non-object manifests', () => {
@@ -234,6 +250,38 @@ describe('pluginManifest', () => {
     })
   })
 
+  describe('password fields', () => {
+    const { manifest } = validatePluginManifest(
+      baseManifest({
+        config: {
+          formFields: [
+            { name: 'user', type: 'text', label: 'User' },
+            { name: 'apiKey', type: 'password', label: 'API key', required: true },
+            { name: 'token', type: 'password', label: 'Token' }
+          ]
+        }
+      })
+    )
+    const formFields = manifest.config.formFields
+
+    it('should keep stored passwords when the value is missing or empty and clear them with null', () => {
+      const storedValues = { user: 'old', apiKey: 'secret', token: 'tok' }
+      expect(validateFormValues(formFields, { user: 'new' }, { storedValues }).values).to.deep.equal({ user: 'new', apiKey: 'secret', token: 'tok' })
+      expect(validateFormValues(formFields, { user: 'new', apiKey: '', token: null }, { storedValues }).values).to.deep.equal({ user: 'new', apiKey: 'secret', token: '' })
+      expect(validateFormValues(formFields, { apiKey: 'changed' }, { storedValues }).values.apiKey).to.equal('changed')
+      expect(validateFormValues(formFields, { apiKey: null }, { storedValues }).errors).to.deep.equal(['"API key" is required'])
+    })
+
+    it('should not use stored values without storedValues', () => {
+      expect(validateFormValues(formFields, { user: 'a' }).errors).to.deep.equal(['"API key" is required'])
+    })
+
+    it('redactSecrets should leave out password values and list the ones that are set', () => {
+      expect(redactSecrets(formFields, { user: 'a', apiKey: 'secret', token: '', extra: 1 })).to.deep.equal({ config: { user: 'a', extra: 1 }, secretsSet: ['apiKey'] })
+      expect(redactSecrets(formFields, null)).to.deep.equal({ config: null, secretsSet: [] })
+    })
+  })
+
   describe('getDefaultFormValues', () => {
     it('should return defaults keyed by field name', () => {
       const { manifest } = validatePluginManifest(
@@ -248,6 +296,350 @@ describe('pluginManifest', () => {
       )
       expect(getDefaultFormValues(manifest.config.formFields)).to.deep.equal({ enable: true })
       expect(getDefaultFormValues(undefined)).to.deep.equal({})
+    })
+  })
+  describe('plugin API 1 sections', () => {
+    /**
+     * @param {Object} overrides
+     * @returns {{ manifest: Object|null, errors: string[] }}
+     */
+    const validateV1 = (overrides) => validatePluginManifest(baseManifest({ apiVersion: 1, ...overrides }))
+
+    /**
+     * @param {Object[]} formFields
+     * @param {string} [key]
+     * @returns {string[]}
+     */
+    const fieldErrors = (formFields, key = 'config') => validateV1({ [key]: { formFields } }).errors
+
+    it('should need apiVersion 1 for jobs, routes, metadata providers, user settings and the new extension targets', () => {
+      const { manifest, errors } = validatePluginManifest(
+        baseManifest({
+          jobs: [{ name: 'sync', label: 'Sync', schedule: '0 3 * * *' }],
+          routes: [{ method: 'GET', path: '/status' }],
+          metadataProviders: [{ name: 'catalog', label: 'Catalog' }],
+          userConfig: { formFields: [{ name: 'token', type: 'password', label: 'Token' }] },
+          extensions: [{ name: 'cardAction', target: 'item.card.actions', label: 'Card action' }]
+        })
+      )
+      expect(manifest).to.be.null
+      expect(errors).to.deep.equal(['"jobs" needs "apiVersion": 1', '"routes" needs "apiVersion": 1', '"metadataProviders" needs "apiVersion": 1', '"userConfig" needs "apiVersion": 1', '"extensions[0].target" "item.card.actions" needs "apiVersion": 1'])
+    })
+
+    it('should accept every extension target with apiVersion 1 and refuse prompts on panels', () => {
+      const targets = ['item.detail.actions', 'item.card.actions', 'item.detail.panel', 'episode.actions', 'library.toolbar.actions', 'series.actions', 'author.actions']
+      const { manifest, errors } = validateV1({ extensions: targets.map((target, index) => ({ name: `ext${index}`, target, label: target })) })
+      expect(errors).to.deep.equal([])
+      expect(manifest.extensions.map((extension) => extension.target)).to.deep.equal(targets)
+
+      expect(validateV1({ extensions: [{ name: 'panel', target: 'item.detail.panel', label: 'Panel', prompt: { message: 'Hi' } }] }).errors).to.deep.equal(['"extensions[0].prompt" is not allowed for "item.detail.panel"'])
+    })
+
+    it('should keep translation keys and lowercase the language codes of localization', () => {
+      const { manifest, errors } = validatePluginManifest(
+        baseManifest({
+          descriptionKey: 'PluginDescription',
+          localization: { DE: { PluginDescription: 'Beschreibung', LabelMode: 'Modus' }, 'pt-br': { LabelMode: 'Modo' } },
+          config: {
+            descriptionKey: 'ConfigDescription',
+            formFields: [{ name: 'mode', type: 'select', label: 'Mode', labelKey: 'LabelMode', descriptionKey: 'LabelModeHelp', placeholderKey: 'LabelPick', options: [{ value: 'a', label: 'A', labelKey: 'OptionA' }] }]
+          },
+          extensions: [{ name: 'act', target: 'item.detail.actions', label: 'Act', labelKey: 'LabelAct', prompt: { message: 'Sure?', messageKey: 'PromptSure' } }]
+        })
+      )
+      expect(errors).to.deep.equal([])
+      expect(manifest.descriptionKey).to.equal('PluginDescription')
+      expect(manifest.localization).to.deep.equal({ de: { PluginDescription: 'Beschreibung', LabelMode: 'Modus' }, 'pt-br': { LabelMode: 'Modo' } })
+      expect(manifest.config.descriptionKey).to.equal('ConfigDescription')
+      const field = manifest.config.formFields[0]
+      expect([field.labelKey, field.descriptionKey, field.placeholderKey, field.options[0].labelKey]).to.deep.equal(['LabelMode', 'LabelModeHelp', 'LabelPick', 'OptionA'])
+      expect(manifest.extensions[0].labelKey).to.equal('LabelAct')
+      expect(manifest.extensions[0].prompt.messageKey).to.equal('PromptSure')
+      // Keys that are not set are left out
+      expect(validatePluginManifest(baseManifest()).manifest).to.not.have.property('descriptionKey')
+    })
+
+    it('should reject invalid translation keys and localization', () => {
+      expect(validatePluginManifest(baseManifest({ descriptionKey: '1bad' })).errors).to.deep.equal(['"descriptionKey" must start with a letter and contain only letters, numbers, ".", "_" or "-"'])
+      expect(validatePluginManifest(baseManifest({ extensions: [{ name: 'a', target: 'item.detail.actions', label: 'A', labelKey: 'bad key' }] })).errors[0]).to.match(/^"extensions\[0\]\.labelKey" must start with a letter/)
+      const invalidLocalizations = [['de'], { 'not a code': {} }, { de: 'text' }, { de: { Key: 5 } }, { de: { __proto__x: 'x' } }, { de: { Big: 'x'.repeat(300 * 1024) } }]
+      for (const localization of invalidLocalizations) {
+        expect(validatePluginManifest(baseManifest({ localization })).manifest, JSON.stringify(localization).slice(0, 80)).to.be.null
+      }
+    })
+
+    it('should validate sections and showIf conditions', () => {
+      const { manifest, errors } = validateV1({
+        config: {
+          formFields: [
+            { type: 'section', label: 'Connection', description: 'Where to send things', labelKey: 'SectionConnection' },
+            { name: 'service', type: 'select', label: 'Service', options: ['webhook', 'email'], default: 'webhook' },
+            { name: 'url', type: 'text', label: 'URL', showIf: { field: 'service', equals: 'webhook' } },
+            { type: 'section', label: 'Email', showIf: { field: 'service', equals: ['email'] } },
+            { name: 'address', type: 'text', label: 'Address' }
+          ]
+        }
+      })
+      expect(errors).to.deep.equal([])
+      expect(manifest.config.formFields[0]).to.deep.equal({ type: 'section', label: 'Connection', description: 'Where to send things', labelKey: 'SectionConnection' })
+      expect(manifest.config.formFields[2].showIf).to.deep.equal({ field: 'service', equals: ['webhook'] })
+      expect(manifest.config.formFields[3].showIf).to.deep.equal({ field: 'service', equals: ['email'] })
+
+      const invalidConditions = [
+        [
+          { name: 'a', type: 'text', label: 'A', showIf: { field: 'b', equals: 'x' } },
+          { name: 'b', type: 'text', label: 'B' }
+        ],
+        [{ name: 'a', type: 'text', label: 'A', showIf: { field: 'a', equals: 'x' } }],
+        [
+          { name: 'a', type: 'password', label: 'A' },
+          { name: 'b', type: 'text', label: 'B', showIf: { field: 'a', equals: 'x' } }
+        ],
+        [
+          { name: 'a', type: 'text', label: 'A' },
+          { name: 'b', type: 'text', label: 'B', showIf: { field: 'a' } }
+        ],
+        [
+          { name: 'a', type: 'text', label: 'A' },
+          { name: 'b', type: 'text', label: 'B', showIf: { field: 'a', equals: [{}] } }
+        ],
+        [
+          { name: 'a', type: 'text', label: 'A' },
+          { name: 'b', type: 'text', label: 'B', showIf: 'a' }
+        ],
+        [{ type: 'section' }]
+      ]
+      for (const formFields of invalidConditions) {
+        expect(fieldErrors(formFields), JSON.stringify(formFields)).to.have.length.greaterThan(0)
+      }
+    })
+
+    it('should validate field rules', () => {
+      const { manifest, errors } = validateV1({
+        config: {
+          formFields: [
+            { name: 'port', type: 'number', label: 'Port', min: 1, max: 65535, default: 8080 },
+            { name: 'code', type: 'text', label: 'Code', minLength: 2, maxLength: 8, pattern: '[A-Z]+' },
+            { name: 'formats', type: 'select', label: 'Formats', options: ['mp3', 'm4b'], multiple: true, maxItems: 2, default: ['m4b'] },
+            { name: 'tags', type: 'tags', label: 'Tags', default: ['a', 'b'] }
+          ]
+        }
+      })
+      expect(errors).to.deep.equal([])
+      const [port, code, formats, tags] = manifest.config.formFields
+      expect([port.min, port.max, port.default]).to.deep.equal([1, 65535, 8080])
+      expect([code.minLength, code.maxLength, code.pattern]).to.deep.equal([2, 8, '[A-Z]+'])
+      expect([formats.multiple, formats.maxItems, formats.default]).to.deep.equal([true, 2, ['m4b']])
+      expect(tags.default).to.deep.equal(['a', 'b'])
+
+      const invalidFields = [
+        { name: 'a', type: 'number', label: 'A', min: 5, max: 1 },
+        { name: 'a', type: 'number', label: 'A', min: '1' },
+        { name: 'a', type: 'number', label: 'A', min: 5, default: 1 },
+        { name: 'a', type: 'text', label: 'A', min: 1 },
+        { name: 'a', type: 'text', label: 'A', minLength: 5, maxLength: 4 },
+        { name: 'a', type: 'number', label: 'A', minLength: 1 },
+        { name: 'a', type: 'text', label: 'A', pattern: '(' },
+        { name: 'a', type: 'text', label: 'A', pattern: '[a-z]+', default: 'ABC' },
+        { name: 'a', type: 'checkbox', label: 'A', multiple: true },
+        { name: 'a', type: 'select', label: 'A', options: ['x'], multiple: 'yes' },
+        { name: 'a', type: 'select', label: 'A', options: ['x'], maxItems: 2 },
+        { name: 'a', type: 'tags', label: 'A', maxItems: 0 },
+        { name: 'a', type: 'select', label: 'A', options: ['x'], multiple: true, default: 'x' },
+        { name: 'a', type: 'tags', label: 'A', default: [1] },
+        { name: 'a', type: 'library', label: 'A', default: 'lib' }
+      ]
+      for (const field of invalidFields) {
+        expect(fieldErrors([field]), JSON.stringify(field)).to.have.length.greaterThan(0)
+      }
+    })
+
+    it('should only allow user pickers in the settings for admins', () => {
+      const userField = { name: 'notify', type: 'user', label: 'Notify', multiple: true }
+      expect(fieldErrors([userField])).to.deep.equal([])
+      expect(fieldErrors([userField], 'userConfig')).to.deep.equal(['"userConfig.formFields[0].type" "user" is only allowed in "config", the settings for admins'])
+      const { errors } = validateV1({ extensions: [{ name: 'a', target: 'item.detail.actions', label: 'A', prompt: { formFields: [userField] } }] })
+      expect(errors).to.deep.equal(['"extensions[0].prompt.formFields[0].type" "user" is only allowed in "config", the settings for admins'])
+      expect(fieldErrors([{ name: 'library', type: 'library', label: 'Library' }], 'userConfig')).to.deep.equal([])
+    })
+
+    it('should need at least one field in userConfig', () => {
+      expect(validateV1({ userConfig: { formFields: [] } }).errors).to.deep.equal(['"userConfig.formFields" must have at least one field'])
+      expect(validateV1({ userConfig: { formFields: [{ type: 'section', label: 'Only a heading' }] } }).errors).to.deep.equal(['"userConfig.formFields" must have at least one field'])
+      expect(validateV1({ userConfig: { description: 'Your account', formFields: [{ name: 'token', type: 'password', label: 'Token' }] } }).manifest.userConfig.description).to.equal('Your account')
+    })
+
+    it('should validate jobs', () => {
+      const { manifest, errors } = validateV1({ jobs: [{ name: 'sync', label: 'Sync progress', labelKey: 'JobSync', description: 'Sends progress', schedule: '  */15   * * * * ' }] })
+      expect(errors).to.deep.equal([])
+      expect(manifest.jobs).to.deep.equal([{ name: 'sync', label: 'Sync progress', labelKey: 'JobSync', description: 'Sends progress', schedule: '*/15 * * * *' }])
+
+      const invalidJobs = [
+        [{ name: 'a', label: 'A', schedule: '* * * * * *' }],
+        [{ name: 'a', label: 'A', schedule: '61 * * * *' }],
+        [{ name: 'a', label: 'A', schedule: '@daily' }],
+        [{ name: 'a', label: 'A' }],
+        [{ name: 'a', schedule: '0 3 * * *' }],
+        [{ label: 'A', schedule: '0 3 * * *' }],
+        [
+          { name: 'a', label: 'A', schedule: '0 3 * * *' },
+          { name: 'a', label: 'B', schedule: '0 4 * * *' }
+        ],
+        Array.from({ length: 21 }, (_, index) => ({ name: `job${index}`, label: 'Job', schedule: '0 3 * * *' })),
+        { name: 'a' }
+      ]
+      for (const jobs of invalidJobs) {
+        expect(validateV1({ jobs }).manifest, JSON.stringify(jobs).slice(0, 80)).to.be.null
+      }
+    })
+
+    it('should validate routes', () => {
+      const { manifest, errors } = validateV1({
+        routes: [
+          { method: 'post', path: '/webhooks/n8n', access: 'user' },
+          { method: 'GET', path: '/items/latest' },
+          { method: 'GET', path: '/items/:itemId/notes/:noteId', access: 'root' },
+          { method: 'DELETE', path: '/' }
+        ]
+      })
+      expect(errors).to.deep.equal([])
+      expect(manifest.routes).to.deep.equal([
+        { method: 'POST', path: '/webhooks/n8n', access: 'user' },
+        { method: 'GET', path: '/items/latest', access: 'admin' },
+        { method: 'GET', path: '/items/:itemId/notes/:noteId', access: 'root' },
+        { method: 'DELETE', path: '/', access: 'admin' }
+      ])
+
+      const invalidRoutes = [
+        [{ method: 'GET', path: 'status' }],
+        [{ method: 'GET', path: '/status/' }],
+        [{ method: 'GET', path: '//status' }],
+        [{ method: 'GET', path: '/a/../b' }],
+        [{ method: 'GET', path: '/a/./b' }],
+        [{ method: 'GET', path: '/status?x=1' }],
+        [{ method: 'GET', path: '/items/:id/:id' }],
+        [{ method: 'GET', path: '/items/:1d' }],
+        [{ method: 'HEAD', path: '/status' }],
+        [{ method: 'GET', path: '/status', access: 'guest' }],
+        [
+          { method: 'GET', path: '/items/:id' },
+          { method: 'get', path: '/items/:itemId' }
+        ],
+        Array.from({ length: 51 }, (_, index) => ({ method: 'GET', path: `/r${index}` }))
+      ]
+      for (const routes of invalidRoutes) {
+        expect(validateV1({ routes }).manifest, JSON.stringify(routes).slice(0, 80)).to.be.null
+      }
+      // The same path with another method is a different route
+      expect(
+        validateV1({
+          routes: [
+            { method: 'GET', path: '/items/:id' },
+            { method: 'POST', path: '/items/:id' }
+          ]
+        }).errors
+      ).to.deep.equal([])
+    })
+
+    it('should validate metadata providers', () => {
+      const { manifest, errors } = validateV1({ metadataProviders: [{ name: 'catalog', label: 'Local catalog' }] })
+      expect(errors).to.deep.equal([])
+      expect(manifest.metadataProviders).to.deep.equal([{ name: 'catalog', label: 'Local catalog', mediaType: 'book' }])
+      expect(validateV1({ metadataProviders: [{ name: 'catalog', label: 'Catalog', mediaType: 'podcast' }] }).errors).to.deep.equal(['"metadataProviders[0].mediaType" must be one of book'])
+      expect(validateV1({ metadataProviders: [{ name: 'catalog' }] }).errors).to.deep.equal(['"metadataProviders[0].label" is required'])
+    })
+  })
+
+  describe('validateFormValues with rules and conditions', () => {
+    /**
+     * @param {Object[]} formFields
+     * @returns {Object[]} the normalized fields
+     */
+    const normalize = (formFields) => {
+      const { manifest, errors } = validatePluginManifest(baseManifest({ apiVersion: 1, config: { formFields } }))
+      expect(errors).to.deep.equal([])
+      return manifest.config.formFields
+    }
+
+    it('should check lists of values', () => {
+      const formFields = normalize([
+        { name: 'formats', type: 'select', label: 'Formats', options: ['mp3', 'm4b', 'flac'], multiple: true, maxItems: 2 },
+        { name: 'libraries', type: 'library', label: 'Libraries', multiple: true },
+        { name: 'tags', type: 'tags', label: 'Tags' }
+      ])
+      expect(validateFormValues(formFields, { formats: 'mp3', libraries: ['lib_1', 'lib_1'], tags: [' a ', '', 'b', 'a'] })).to.deep.equal({ values: { formats: ['mp3'], libraries: ['lib_1'], tags: ['a', 'b'] }, errors: [], hiddenFields: [] })
+      expect(validateFormValues(formFields, {})).to.deep.equal({ values: { formats: [], libraries: [], tags: [] }, errors: [], hiddenFields: [] })
+      expect(validateFormValues(formFields, { formats: ['mp3', 'm4b', 'flac'] }).errors).to.deep.equal(['"Formats" can have at most 2 values'])
+      expect(validateFormValues(formFields, { formats: ['ogg'] }).errors).to.deep.equal(['"Formats" can only contain mp3, m4b, flac'])
+      expect(validateFormValues(formFields, { libraries: ['../x'] }).errors).to.deep.equal(['"Libraries" has an invalid id'])
+      expect(validateFormValues(formFields, { tags: [5] }).errors).to.deep.equal(['"Tags" must be a list of text values'])
+      expect(validateFormValues(formFields, { tags: ['x'.repeat(201)] }).errors).to.deep.equal(['Each value of "Tags" must be at most 200 characters'])
+      expect(validateFormValues(formFields, { tags: Array.from({ length: DEFAULT_MAX_ITEMS + 1 }, (_, index) => `t${index}`) }).errors).to.deep.equal([`"Tags" can have at most ${DEFAULT_MAX_ITEMS} values`])
+      expect(validateFormValues(normalize([{ name: 'tags', type: 'tags', label: 'Tags', required: true }]), { tags: ['  '] }).errors).to.deep.equal(['"Tags" is required'])
+    })
+
+    it('should check numbers and text against the field rules', () => {
+      const formFields = normalize([
+        { name: 'port', type: 'number', label: 'Port', min: 1, max: 65535 },
+        { name: 'code', type: 'text', label: 'Code', minLength: 2, pattern: '[A-Z]+' },
+        { name: 'library', type: 'library', label: 'Library' }
+      ])
+      expect(validateFormValues(formFields, { port: '443', code: 'AB', library: 'abc-123' }).values).to.deep.equal({ port: 443, code: 'AB', library: 'abc-123' })
+      expect(validateFormValues(formFields, { port: 0 }).errors).to.deep.equal(['"Port" must be at least 1'])
+      expect(validateFormValues(formFields, { port: 70000 }).errors).to.deep.equal(['"Port" must be at most 65535'])
+      expect(validateFormValues(formFields, { code: 'A' }).errors).to.deep.equal(['"Code" must be at least 2 characters'])
+      // The pattern must match the whole value
+      expect(validateFormValues(formFields, { code: 'ABc' }).errors).to.deep.equal(['"Code" is not in the expected format'])
+      expect(validateFormValues(formFields, { library: ['a'] }).errors).to.deep.equal(['"Library" has an invalid id'])
+      // An empty optional value does not have to match the rules
+      expect(validateFormValues(formFields, { code: '' }).errors).to.deep.equal([])
+    })
+
+    it('should not require hidden fields and clear their invalid values', () => {
+      const formFields = normalize([
+        { name: 'service', type: 'select', label: 'Service', options: ['webhook', 'email'] },
+        { name: 'url', type: 'text', label: 'URL', required: true, showIf: { field: 'service', equals: 'webhook' } },
+        { name: 'secure', type: 'checkbox', label: 'Secure', showIf: { field: 'url', equals: 'https://example.com' } },
+        { type: 'section', label: 'Email', showIf: { field: 'service', equals: 'email' } },
+        { name: 'address', type: 'text', label: 'Address', required: true },
+        { name: 'count', type: 'number', label: 'Count' },
+        { type: 'section', label: 'Other' },
+        { name: 'note', type: 'text', label: 'Note', required: true }
+      ])
+      expect(validateFormValues(formFields, { service: 'webhook', note: 'n' }).errors).to.deep.equal(['"URL" is required'])
+      expect(validateFormValues(formFields, { service: 'email', note: 'n' }).errors).to.deep.equal(['"Address" is required'])
+      // Hidden values are kept when valid, so they come back when the field is shown again
+      expect(validateFormValues(formFields, { service: 'webhook', url: 'https://example.com', secure: true, address: 'kept', count: 'abc', note: 'n' })).to.deep.equal({
+        values: { service: 'webhook', url: 'https://example.com', secure: true, address: 'kept', count: null, note: 'n' },
+        errors: [],
+        hiddenFields: ['address', 'count']
+      })
+      // "secure" depends on "url", which is hidden when the service is email
+      expect(validateFormValues(formFields, { service: 'email', url: 'https://example.com', secure: 'bad', address: 'a', note: 'n' })).to.deep.equal({
+        values: { service: 'email', url: 'https://example.com', secure: false, address: 'a', count: null, note: 'n' },
+        errors: [],
+        hiddenFields: ['url', 'secure']
+      })
+    })
+
+    it('should compare showIf values with the items of lists', () => {
+      const formFields = normalize([
+        { name: 'formats', type: 'select', label: 'Formats', options: ['mp3', 'm4b'], multiple: true },
+        { name: 'bitrate', type: 'number', label: 'Bitrate', required: true, showIf: { field: 'formats', equals: 'mp3' } }
+      ])
+      expect(validateFormValues(formFields, { formats: ['m4b'] }).errors).to.deep.equal([])
+      expect(validateFormValues(formFields, { formats: ['m4b', 'mp3'] }).errors).to.deep.equal(['"Bitrate" is required'])
+    })
+
+    it('getDefaultFormValues should skip sections and copy list defaults', () => {
+      const formFields = normalize([
+        { type: 'section', label: 'Main' },
+        { name: 'tags', type: 'tags', label: 'Tags', default: ['a'] }
+      ])
+      const defaults = getDefaultFormValues(formFields)
+      expect(defaults).to.deep.equal({ tags: ['a'] })
+      defaults.tags.push('b')
+      expect(formFields[1].default).to.deep.equal(['a'])
     })
   })
 })

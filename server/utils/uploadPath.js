@@ -114,8 +114,9 @@ async function realpathOfClosestExisting(path) {
 }
 
 /**
- * Files in the plugins folder run as server code when plugins are enabled, so an upload must
- * never land there, whether plugins are enabled or not. Symlinks are followed, and case is ignored
+ * Files in the plugins folders run as server code when plugins are enabled, so an upload must
+ * never land there, whether plugins are enabled or not. That is the plugins folder in the metadata
+ * folder and the development plugins folder (env DEV_PLUGINS_PATH). Symlinks are followed, and case is ignored
  * because folders that do not exist yet keep the case of the upload's names, and macOS and Windows
  * file systems ignore case. Upper then lower case, so letters like "ſ" that only uppercase to ASCII match too.
  *
@@ -123,12 +124,17 @@ async function realpathOfClosestExisting(path) {
  * @returns {Promise<boolean>}
  */
 async function isInPluginsFolder(outputDirectory) {
-  if (!global.MetadataPath) return false
   const PluginManager = require('../managers/PluginManager')
+  const pluginsPaths = [PluginManager.getDevPluginsPath()]
+  if (global.MetadataPath) pluginsPaths.push(PluginManager.getDefaultPluginsPath())
+
   const foldCase = (path) => path.toUpperCase().toLowerCase()
-  const pluginsRealPath = await realpathOfClosestExisting(PluginManager.getDefaultPluginsPath())
-  const outputRealPath = await realpathOfClosestExisting(outputDirectory)
-  return isSameOrSubPath(foldCase(pluginsRealPath), foldCase(outputRealPath))
+  const outputRealPath = foldCase(await realpathOfClosestExisting(outputDirectory))
+  for (const pluginsPath of pluginsPaths.filter(Boolean)) {
+    const pluginsRealPath = foldCase(await realpathOfClosestExisting(pluginsPath))
+    if (isSameOrSubPath(pluginsRealPath, outputRealPath)) return true
+  }
+  return false
 }
 
 class UploadError extends Error {

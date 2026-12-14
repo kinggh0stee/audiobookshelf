@@ -5,6 +5,7 @@ const sequelize = require('sequelize')
 const Logger = require('../Logger')
 const Database = require('../Database')
 const SocketAuthority = require('../SocketAuthority')
+const ServerEvents = require('../ServerEvents')
 
 const fs = require('../libs/fsExtra')
 const date = require('../libs/dateAndTime')
@@ -328,11 +329,33 @@ class ApiRouter {
 
     //
     // Plugin routes (require env ALLOW_PLUGINS=1)
+    // Admins can see plugins and change their settings. Only root can install, approve, enable or remove plugins.
+    // Routes without :id come first so their paths are not read as a plugin id.
     //
-    this.router.get('/plugins', PluginController.checkEnabled.bind(this), PluginController.adminMiddleware.bind(this), PluginController.getAll.bind(this))
-    this.router.get('/plugins/:id', PluginController.checkEnabled.bind(this), PluginController.adminMiddleware.bind(this), PluginController.getOne.bind(this))
-    this.router.post('/plugins/:id/config', PluginController.checkEnabled.bind(this), PluginController.adminMiddleware.bind(this), PluginController.updateConfig.bind(this))
-    this.router.post('/plugins/:id/action', PluginController.checkEnabled.bind(this), PluginController.runAction.bind(this))
+    const pluginsEnabled = PluginController.checkEnabled.bind(this)
+    const pluginsAdmin = PluginController.adminMiddleware.bind(this)
+    const pluginsRoot = PluginController.rootMiddleware.bind(this)
+    this.router.get('/plugins', pluginsEnabled, pluginsAdmin, PluginController.getAll.bind(this))
+    this.router.get('/plugins/extensions', pluginsEnabled, PluginController.getExtensions.bind(this))
+    this.router.post('/plugins/reload', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.reloadAll.bind(this))
+    this.router.get('/plugins/repositories', pluginsEnabled, pluginsAdmin, PluginController.getRepositories.bind(this))
+    this.router.post('/plugins/repositories', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.addRepository.bind(this))
+    this.router.delete('/plugins/repositories/:repositoryId', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.removeRepository.bind(this))
+    this.router.get('/plugins/catalog', pluginsEnabled, pluginsAdmin, PluginController.getCatalog.bind(this))
+    this.router.get('/plugins/user-settings', pluginsEnabled, PluginController.getUserSettings.bind(this))
+    this.router.post('/plugins/install', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.install.bind(this))
+    this.router.get('/plugins/:id', pluginsEnabled, pluginsAdmin, PluginController.getOne.bind(this))
+    this.router.delete('/plugins/:id', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.uninstall.bind(this))
+    this.router.post('/plugins/:id/config', pluginsEnabled, pluginsAdmin, PluginController.updateConfig.bind(this))
+    this.router.post('/plugins/:id/enable', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.enable.bind(this))
+    this.router.post('/plugins/:id/disable', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.disable.bind(this))
+    this.router.post('/plugins/:id/reload', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.reload.bind(this))
+    this.router.post('/plugins/:id/action', pluginsEnabled, PluginController.runAction.bind(this))
+    this.router.get('/plugins/:id/panels/:extension', pluginsEnabled, PluginController.getPanel.bind(this))
+    this.router.post('/plugins/:id/user-config', pluginsEnabled, PluginController.updateUserConfig.bind(this))
+    this.router.post('/plugins/:id/jobs/:jobName/run', pluginsEnabled, pluginsAdmin, PluginController.runJob.bind(this))
+    // API routes of plugins. Each route in the plugin manifest says who can call it.
+    this.router.all(/^\/plugins\/[^/]+\/routes(\/.*)?$/, pluginsEnabled, PluginController.handleRoute.bind(this))
 
     //
     // Share routes
@@ -418,6 +441,7 @@ class ApiRouter {
       id: libraryItemId,
       libraryId
     })
+    ServerEvents.emit('libraryItem.removed', () => ({ libraryItem: { id: libraryItemId, libraryId } }))
   }
 
   /**

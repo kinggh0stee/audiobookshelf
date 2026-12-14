@@ -1,0 +1,127 @@
+import InstalledRow from '@/components/plugins/InstalledRow.vue'
+import Btn from '@/components/ui/Btn.vue'
+import Strings from '@/strings/en-us.json'
+
+describe('<PluginsInstalledRow />', () => {
+  const basePlugin = {
+    id: '6f1c2c8e-5f7e-4d55-9a37-0c6a3c1f9b10',
+    path: '/metadata/plugins/report',
+    name: 'Report',
+    version: '1.0.0',
+    owner: 'someone',
+    description: 'Reports issues',
+    status: 'running',
+    isDev: false,
+    isEnabled: true,
+    hasRecord: true,
+    wasApproved: true,
+    error: null,
+    hash: 'abc',
+    source: null
+  }
+
+  const stubs = {
+    'ui-btn': Btn,
+    'nuxt-link': {
+      props: ['to'],
+      render(h) {
+        return h('a', { attrs: { href: this.to } }, this.$slots.default)
+      }
+    }
+  }
+
+  const mocks = {
+    $getString: (key, subs = []) => Strings[key].replace(/{(\d+)}/g, (match, index) => subs[index])
+  }
+
+  function mountRow(plugin, propsData = {}) {
+    const listeners = {}
+    ;['update', 'enable', 'reload', 'disable', 'uninstall'].forEach((name) => {
+      listeners[name] = cy.spy().as(name)
+    })
+    cy.mount(InstalledRow, { propsData: { plugin: { ...basePlugin, ...plugin }, canManage: true, ...propsData }, stubs, mocks, listeners })
+  }
+
+  function buttonTexts() {
+    return cy.get('button').then(($buttons) => [...$buttons].map((button) => button.textContent.trim()))
+  }
+
+  it('asks the root user to approve a new plugin', () => {
+    mountRow({ status: 'awaitingApproval', wasApproved: false, hasRecord: false, isEnabled: false })
+
+    cy.contains('span', 'Needs approval').should('exist')
+    cy.contains('New plugin. Check its files, then approve and enable it.').should('exist')
+    cy.get('a').should('not.exist')
+    buttonTexts().should('deep.equal', ['Approve & Enable', 'Uninstall'])
+
+    cy.contains('button', 'Approve & Enable').click()
+    cy.get('@enable').should('have.been.calledOnce')
+    cy.get('@enable').its('firstCall.args.0.id').should('equal', basePlugin.id)
+  })
+
+  it('says when the files of an approved plugin changed', () => {
+    mountRow({ status: 'awaitingApproval', wasApproved: true, isEnabled: true })
+
+    cy.contains("The plugin's files changed after it was approved.").should('exist')
+  })
+
+  it('offers updates and lifecycle actions for a running plugin', () => {
+    mountRow({ source: { type: 'repository', repositoryName: 'Community' } }, { update: { latestVersion: '1.1.0' } })
+
+    cy.contains('span', 'Running').should('exist')
+    cy.contains('span', 'Update available: v1.1.0').should('exist')
+    cy.contains('Installed from Community').should('exist')
+    cy.get('a').first().should('have.attr', 'href', `/config/plugins/${basePlugin.id}`)
+    buttonTexts().should('deep.equal', ['Update', 'Reload', 'Disable', 'Uninstall'])
+
+    cy.contains('button', 'Update').click()
+    cy.get('@update').should('have.been.calledOnce')
+  })
+
+  it('shows why a plugin failed and lets the root user retry it', () => {
+    mountRow({ status: 'failed', error: 'init failed: boom' })
+
+    cy.contains('span', 'Failed').should('exist')
+    cy.contains('init failed: boom').should('exist')
+    buttonTexts().should('deep.equal', ['Reload', 'Disable', 'Uninstall'])
+  })
+
+  it('has no actions for plugins without a valid manifest', () => {
+    mountRow({ id: null, status: 'failed', error: 'manifest.json is missing', hasRecord: false })
+
+    cy.contains('manifest.json is missing').should('exist')
+    cy.get('button').should('not.exist')
+    cy.get('a').should('not.exist')
+  })
+
+  it('does not uninstall development plugins', () => {
+    mountRow({ isDev: true, status: 'disabled', isEnabled: false })
+
+    cy.contains('From the development plugins directory').should('exist')
+    buttonTexts().should('deep.equal', ['Enable'])
+  })
+
+  it('shows no actions to admins who are not root', () => {
+    mountRow({}, { canManage: false })
+
+    cy.get('button').should('not.exist')
+    cy.get('a').should('have.length', 2)
+  })
+
+  it('keeps action clicks from reaching the page, so they can open a confirm prompt', () => {
+    // The confirm prompt closes on clicks outside of it
+    mountRow({ status: 'awaitingApproval', wasApproved: false })
+    const onDocumentClick = cy.spy().as('documentClick')
+    cy.document().then((doc) => doc.addEventListener('click', onDocumentClick))
+
+    cy.contains('button', 'Approve & Enable').click()
+    cy.get('@enable').should('have.been.calledOnce')
+    cy.get('@documentClick').should('not.have.been.called')
+  })
+
+  it('disables the actions while a change is running', () => {
+    mountRow({}, { disabled: true, processing: 'reload' })
+
+    cy.get('button').should('have.length', 3).and('be.disabled')
+  })
+})

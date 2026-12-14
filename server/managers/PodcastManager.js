@@ -1,6 +1,7 @@
 const Path = require('path')
 const Logger = require('../Logger')
 const SocketAuthority = require('../SocketAuthority')
+const ServerEvents = require('../ServerEvents')
 const Database = require('../Database')
 const Watcher = require('../Watcher')
 
@@ -254,6 +255,7 @@ class PodcastManager {
     const podcastEpisodeExpanded = podcastEpisode.toOldJSONExpanded(libraryItem.id)
     podcastEpisodeExpanded.libraryItem = libraryItem.toOldJSONExpanded()
     SocketAuthority.emitter('episode_added', podcastEpisodeExpanded)
+    ServerEvents.emit('podcastEpisode.downloaded', () => ({ podcastEpisode: podcastEpisodeExpanded, isAutoDownload: !!this.currentDownload.isAutoDownload }))
 
     if (this.currentDownload.isAutoDownload) {
       // Notifications only for auto downloaded episodes

@@ -227,6 +227,19 @@ describe('LazyBookCard', () => {
     cy.get('&explicitIndicator').should('be.visible')
   })
 
+  it('runs a plugin action from the more menu', () => {
+    const pluginExtension = { pluginId: 'plugin-1', pluginName: 'Example Plugin', extension: { name: 'reportItem', target: 'item.card.actions', label: 'Report an issue' } }
+    mountOptions.mocks.$store.getters.getPluginsEnabled = true
+    mountOptions.mocks.$store.getters.getPluginExtensions = (target) => (target === 'item.card.actions' ? [pluginExtension] : [])
+    mountOptions.mocks.$eventBus = { $emit: cy.stub().as('eventBusEmit') }
+    cy.mount(LazyBookCard, mountOptions)
+    cy.get('#book-card-0').trigger('mouseover')
+    cy.get('&moreButton').click()
+    cy.contains('Report an issue').click()
+
+    cy.get('@eventBusEmit').should('have.been.calledOnceWithExactly', 'plugin-extension-click', { pluginExtension, entityId: '1' })
+  })
+
   describe('when collapsedSeries is present', () => {
     beforeEach(() => {
       mountOptions.propsData.bookMount.collapsedSeries = {

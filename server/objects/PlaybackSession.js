@@ -79,6 +79,31 @@ class PlaybackSession {
   }
 
   /**
+   * Session data for plugin server events. Leaves out device info, which holds the client IP address.
+   */
+  toJSONForServerEvent() {
+    return {
+      id: this.id,
+      userId: this.userId,
+      libraryId: this.libraryId,
+      libraryItemId: this.libraryItemId,
+      bookId: this.bookId,
+      episodeId: this.episodeId,
+      mediaType: this.mediaType,
+      displayTitle: this.displayTitle,
+      displayAuthor: this.displayAuthor,
+      duration: this.duration,
+      playMethod: this.playMethod,
+      mediaPlayer: this.mediaPlayer,
+      timeListening: this.timeListening,
+      startTime: this.startTime,
+      currentTime: this.currentTime,
+      startedAt: this.startedAt,
+      updatedAt: this.updatedAt
+    }
+  }
+
+  /**
    * Session data to send to clients
    * @param {import('../models/LibraryItem')} [libraryItem]
    * @returns

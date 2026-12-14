@@ -1,4 +1,5 @@
 import { checkForUpdate, currentVersion } from '@/plugins/version'
+import { translateExtension } from '@/plugins/pluginForms'
 import Vue from 'vue'
 const { Constants } = require('../plugins/constants')
 
@@ -66,7 +67,7 @@ export const getters = {
   },
   getPluginsEnabled: (state) => Array.isArray(state.plugins),
   /**
-   * Plugin extensions for a target (e.g. "item.detail.actions")
+   * Plugin extensions for a target (e.g. "item.detail.actions"), with the plugin's text in the current language
    * @returns {{ pluginId: string, pluginName: string, extension: Object }[]}
    */
   getPluginExtensions: (state) => (target) => {
@@ -77,7 +78,7 @@ export const getters = {
         .map((extension) => ({
           pluginId: plugin.id,
           pluginName: plugin.name,
-          extension
+          extension: translateExtension(extension, plugin.strings || {})
         }))
     )
   }
