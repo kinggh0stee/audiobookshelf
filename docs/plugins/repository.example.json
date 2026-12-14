@@ -16,6 +16,12 @@
           "requiredServerVersion": ">=2.38.0",
           "downloadUrl": "releases/example-plugin-1.0.0.zip",
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "permissions": {
+            "network": [{ "configField": "webhookUrl" }],
+            "events": ["mediaProgress.finished"],
+            "libraryItems": true,
+            "users": true
+          },
           "changelog": "Moved to plugin API version 1 and server events",
           "releasedAt": "2026-12-13"
         },

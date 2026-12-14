@@ -36,6 +36,16 @@
           </ui-tooltip>
         </nuxt-link>
 
+        <ui-context-menu-dropdown v-if="pluginPageMenuItems.length" :items="pluginPageMenuItems" :menu-width="240" class="mx-0.5" @action="pluginPageMenuAction">
+          <template #default="{ showMenu, clickShowMenu }">
+            <ui-tooltip :text="$strings.HeaderPluginPages" direction="bottom" class="flex items-center h-full">
+              <button type="button" class="hover:text-gray-200 cursor-pointer w-8 h-9 flex items-center justify-center" :aria-label="$strings.HeaderPluginPages" aria-haspopup="menu" :aria-expanded="showMenu" @click.stop.prevent="clickShowMenu">
+                <span class="material-symbols text-2xl" aria-hidden="true">extension</span>
+              </button>
+            </ui-tooltip>
+          </template>
+        </ui-context-menu-dropdown>
+
         <nuxt-link v-if="userIsAdminOrUp" to="/config" class="hover:text-gray-200 cursor-pointer w-8 h-8 flex items-center justify-center mx-1">
           <ui-tooltip :text="$strings.HeaderSettings" direction="bottom" class="flex items-center">
             <span class="material-symbols text-2xl" aria-label="System Settings" role="button">&#xe8b8;</span>
@@ -91,6 +101,16 @@ export default {
     }
   },
   computed: {
+    pluginPageMenuItems() {
+      const pages = this.$store.getters['getPluginPages']
+      // With pages from more than one plugin, the plugin name says where each page is from
+      const showPluginName = new Set(pages.map((p) => p.pluginId)).size > 1
+      return pages.map(({ pluginId, pluginName, page }) => ({
+        text: showPluginName ? `${pluginName}: ${page.label}` : page.label,
+        action: 'open',
+        data: { pluginId, pageName: page.name }
+      }))
+    },
     currentLibrary() {
       return this.$store.getters['libraries/getCurrentLibrary']
     },
@@ -193,6 +213,10 @@ export default {
     }
   },
   methods: {
+    pluginPageMenuAction({ data }) {
+      if (!data) return
+      this.$router.push(`/plugins/${encodeURIComponent(data.pluginId)}/${encodeURIComponent(data.pageName)}`)
+    },
     requestBatchQuickEmbed() {
       const payload = {
         message: this.$strings.MessageConfirmQuickEmbed,

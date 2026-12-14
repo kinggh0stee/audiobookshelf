@@ -1,0 +1,298 @@
+const Path = require('path')
+const { fork } = require('child_process')
+const { EventEmitter } = require('events')
+const readline = require('readline')
+
+/** The script that runs a plugin in its own process */
+const HOST_PATH = Path.join(__dirname, 'pluginHost.js')
+const MAX_LOG_MESSAGE_LENGTH = 10000
+const LOG_LEVELS = ['debug', 'info', 'warn', 'error']
+
+const isPlainObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value)
+
+/** The plugin process failed to start, exited or stopped answering */
+class PluginProcessError extends Error {}
+
+/** A hook threw an error in the plugin process */
+class PluginHookError extends Error {
+  /**
+   * @param {string} message
+   * @param {string|null} remoteStack stack trace in the plugin process
+   */
+  constructor(message, remoteStack) {
+    super(message)
+    this.remoteStack = remoteStack
+  }
+}
+
+/**
+ * @typedef PluginProcessOptions
+ * @property {string} name plugin name, for messages
+ * @property {string[]} execArgv Node options for the process, e.g. permission model flags
+ * @property {Object<string, string>} env environment variables of the process. Nothing else is passed on from the server.
+ * @property {string} cwd
+ * @property {(level: 'debug'|'info'|'warn'|'error', message: string) => void} log writes a message from the plugin to the server log
+ * @property {(method: string, args: Object) => Promise<*>} onApiCall the plugin API asks the server for something. Throw to send an error back.
+ * @property {(name: string) => void} onSubscribe the plugin subscribed to a server event
+ * @property {(name: string) => void} onUnsubscribe
+ * @property {number} pingIntervalMs
+ * @property {number} unresponsiveTimeoutMs the process is killed when it has not answered a ping for this long
+ */
+
+/**
+ * A plugin running in its own Node.js process (see pluginHost.js).
+ * Emits "exit" with { code, signal, expected } when the process exits.
+ */
+class PluginProcess extends EventEmitter {
+  /**
+   * @param {PluginProcessOptions} options
+   */
+  constructor(options) {
+    super()
+    this.options = options
+    /** @type {import('child_process').ChildProcess|null} */
+    this.child = null
+    this.exited = false
+    /** True once stop() was called: the exit is expected */
+    this.stopping = false
+    this.nextHookId = 1
+    /** @type {Map<number, { resolve: Function, reject: Function }>} */
+    this.pendingHooks = new Map()
+    /** @type {{ resolve: Function, reject: Function }|null} waits for the "ready" and "loaded" messages */
+    this.startWaiter = null
+    this.heartbeatTimer = null
+    this.lastPongAt = 0
+    /** Why the process was killed, for the exit message */
+    this.killReason = null
+  }
+
+  /** @returns {number|null} */
+  get pid() {
+    return this.child?.pid ?? null
+  }
+
+  /**
+   * Start the process and load the plugin's index.js in it
+   *
+   * @param {Object} startMessage plugin info, permissions, config and storage for the plugin API
+   * @param {number} timeoutMs
+   * @returns {Promise<Object<string, string>>} typeof each hook in startMessage.hookNames, as exported by index.js
+   * @throws {PluginProcessError}
+   */
+  async start(startMessage, timeoutMs) {
+    const { execArgv, env, cwd } = this.options
+    const waitFor = (type) =>
+      new Promise((resolve, reject) => {
+        this.startWaiter = { type, resolve, reject }
+      })
+    let timer = null
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new PluginProcessError(`The plugin process did not start within ${timeoutMs / 1000} seconds`)), timeoutMs)
+    })
+
+    try {
+      const ready = waitFor('ready')
+      this.child = fork(HOST_PATH, [], { execArgv, env, cwd, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'json' })
+      this.child.on('message', (message) => this.handleMessage(message))
+      this.child.on('error', (error) => this.options.log('error', `Plugin process error: ${error.message}`))
+      this.child.on('exit', (code, signal) => this.handleExit(code, signal))
+      this.forwardOutput(this.child.stdout, 'info')
+      this.forwardOutput(this.child.stderr, 'warn')
+
+      await Promise.race([ready, timeout])
+      const loaded = waitFor('loaded')
+      this.send({ type: 'start', ...startMessage })
+      const exportTypes = await Promise.race([loaded, timeout])
+
+      this.lastPongAt = Date.now()
+      this.heartbeatTimer = setInterval(() => this.checkHeartbeat(), this.options.pingIntervalMs)
+      this.heartbeatTimer.unref()
+      return exportTypes
+    } catch (error) {
+      // The caller handles the failure: the exit is expected
+      this.stopping = true
+      this.kill(null)
+      throw error instanceof PluginProcessError ? error : new PluginProcessError(error.message)
+    } finally {
+      clearTimeout(timer)
+      this.startWaiter = null
+    }
+  }
+
+  /**
+   * Write each line the process prints to the server log
+   *
+   * @param {import('stream').Readable} stream
+   * @param {'info'|'warn'} level
+   */
+  forwardOutput(stream, level) {
+    const lines = readline.createInterface({ input: stream, crlfDelay: Infinity })
+    lines.on('line', (line) => {
+      if (line.trim()) this.options.log(level, line.slice(0, MAX_LOG_MESSAGE_LENGTH))
+    })
+  }
+
+  /**
+   * Ping the process, or kill it when it has not answered for too long,
+   * e.g. stuck in a loop that never gives back the event loop
+   */
+  checkHeartbeat() {
+    if (this.exited) return
+    const silentMs = Date.now() - this.lastPongAt
+    if (silentMs > this.options.unresponsiveTimeoutMs) {
+      this.kill(`it did not respond for ${Math.round(silentMs / 1000)} seconds`)
+      return
+    }
+    this.send({ type: 'ping' })
+  }
+
+  /**
+   * @param {Object} message
+   * @returns {boolean} false if the process is not running
+   */
+  send(message) {
+    if (!this.child || this.exited || !this.child.connected) return false
+    try {
+      this.child.send(message)
+      return true
+    } catch (error) {
+      this.options.log('error', `Failed to send "${message.type}" to the plugin process: ${error.message}`)
+      return false
+    }
+  }
+
+  /**
+   * Handle a message from the plugin process. Messages come from plugin code, so everything is checked.
+   *
+   * @param {*} message
+   */
+  handleMessage(message) {
+    if (!isPlainObject(message) || typeof message.type !== 'string') return
+    switch (message.type) {
+      case 'ready':
+      case 'loaded':
+      case 'loadFailed': {
+        const waiter = this.startWaiter
+        if (!waiter) return
+        if (message.type === 'loadFailed') {
+          const error = isPlainObject(message.error) ? message.error : {}
+          waiter.reject(new PluginProcessError(String(error.message || 'Failed to load the plugin')))
+        } else if (message.type === waiter.type) {
+          waiter.resolve(isPlainObject(message.exportTypes) ? message.exportTypes : {})
+        }
+        return
+      }
+      case 'hookResult': {
+        const pending = this.pendingHooks.get(message.id)
+        if (!pending) return
+        this.pendingHooks.delete(message.id)
+        if (message.ok === true) {
+          pending.resolve(message.value)
+        } else {
+          const error = isPlainObject(message.error) ? message.error : {}
+          pending.reject(new PluginHookError(String(error.message || 'The hook failed'), typeof error.stack === 'string' ? error.stack : null))
+        }
+        return
+      }
+      case 'api': {
+        if (!Number.isSafeInteger(message.id) || typeof message.method !== 'string') return
+        const args = isPlainObject(message.args) ? message.args : {}
+        Promise.resolve()
+          .then(() => this.options.onApiCall(message.method, args))
+          .then(
+            (value) => this.send({ type: 'apiResult', id: message.id, ok: true, value }),
+            (error) => this.send({ type: 'apiResult', id: message.id, ok: false, error: String(error?.message || error) })
+          )
+        return
+      }
+      case 'subscribe':
+      case 'unsubscribe':
+        if (typeof message.name !== 'string') return
+        if (message.type === 'subscribe') this.options.onSubscribe(message.name)
+        else this.options.onUnsubscribe(message.name)
+        return
+      case 'log':
+        if (LOG_LEVELS.includes(message.level) && typeof message.message === 'string') {
+          this.options.log(message.level, message.message.slice(0, MAX_LOG_MESSAGE_LENGTH))
+        }
+        return
+      case 'pong':
+        this.lastPongAt = Date.now()
+        return
+    }
+  }
+
+  /**
+   * Call a hook in the plugin process
+   *
+   * @param {string} hook
+   * @param {Object} props hook specific properties of the plugin API, plain JSON
+   * @param {any[]} args plain JSON
+   * @param {AbortSignal} [signal] aborting it aborts context.signal in the plugin process
+   * @returns {Promise<*>} what the hook returned
+   * @throws {PluginHookError|PluginProcessError}
+   */
+  callHook(hook, props, args, signal) {
+    return new Promise((resolve, reject) => {
+      const id = this.nextHookId++
+      this.pendingHooks.set(id, { resolve, reject })
+      if (!this.send({ type: 'hook', id, hook, props, args })) {
+        this.pendingHooks.delete(id)
+        reject(new PluginProcessError('The plugin process is not running'))
+        return
+      }
+      signal?.addEventListener(
+        'abort',
+        () => {
+          if (this.pendingHooks.has(id)) this.send({ type: 'abort', id, reason: String(signal.reason?.message || 'The hook was stopped') })
+        },
+        { once: true }
+      )
+    })
+  }
+
+  /**
+   * @param {number|null} code
+   * @param {string|null} signal
+   */
+  handleExit(code, signal) {
+    this.exited = true
+    clearInterval(this.heartbeatTimer)
+    const reason = this.killReason ? `The plugin process was stopped because ${this.killReason}` : `The plugin process exited${signal ? ` with signal ${signal}` : ` with code ${code}`}`
+    const error = new PluginProcessError(reason)
+    if (this.startWaiter) this.startWaiter.reject(error)
+    for (const pending of this.pendingHooks.values()) pending.reject(error)
+    this.pendingHooks.clear()
+    this.emit('exit', { code, signal, expected: this.stopping, reason })
+  }
+
+  /**
+   * Kill the process now
+   *
+   * @param {string|null} reason why, for the exit message. null when it was not running properly.
+   */
+  kill(reason) {
+    if (!this.child || this.exited) return
+    if (reason) this.killReason = reason
+    this.child.kill('SIGKILL')
+  }
+
+  /**
+   * Ask the process to exit, and kill it if it has not after timeoutMs
+   *
+   * @param {number} [timeoutMs]
+   * @returns {Promise<void>} resolves once the process exited
+   */
+  async stop(timeoutMs = 2000) {
+    this.stopping = true
+    clearInterval(this.heartbeatTimer)
+    if (!this.child || this.exited) return
+    const exited = new Promise((resolve) => this.once('exit', resolve))
+    if (!this.send({ type: 'exit' })) this.kill(null)
+    const timer = setTimeout(() => this.kill(null), timeoutMs)
+    await exited
+    clearTimeout(timer)
+  }
+}
+
+module.exports = { PluginProcess, PluginProcessError, PluginHookError, HOST_PATH }
