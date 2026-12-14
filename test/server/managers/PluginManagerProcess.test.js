@@ -444,6 +444,16 @@ describe('PluginManager with plugins in their own process', function () {
       expect(Logger.warn.calledWith('[Plugin:proc]', 'hello { n: 1 }')).to.be.true
       expect(Logger.info.calledWith('[Plugin:proc]', 'stdout hello')).to.be.true
       expect(Logger.warn.calledWith('[Plugin:proc]', 'stderr hello')).to.be.true
+
+      // And to the plugin's log, for its settings page
+      const entries = PluginManager.logs.get(PLUGIN_ID)
+      const fromPlugin = entries.filter((entry) => entry.source === 'plugin').map((entry) => [entry.level, entry.message])
+      expect(fromPlugin).to.deep.include.members([
+        ['warn', 'hello { n: 1 }'],
+        ['info', 'stdout hello'],
+        ['warn', 'stderr hello']
+      ])
+      expect(entries.some((entry) => entry.source === 'server' && entry.message.startsWith('Started plugin "proc" v1.0.0 in its own process'))).to.be.true
     })
   })
 

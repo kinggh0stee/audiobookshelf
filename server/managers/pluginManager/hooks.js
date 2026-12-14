@@ -1,4 +1,3 @@
-const Logger = require('../../Logger')
 const { validateFormValues, PANEL_EXTENSION_TARGETS, LANGUAGE_CODE_REGEX } = require('../../utils/pluginManifest')
 const { toPlainUser } = require('../../utils/pluginApi')
 const { PluginProcessError, PluginHookError } = require('../../utils/pluginProcess')
@@ -75,7 +74,7 @@ class PluginManagerHooks {
    */
   async runHook(plugin, hookName, contextProps, args, { timeoutMs = this.hookTimeoutMs } = {}) {
     if ((!plugin.module && !plugin.process) || !plugin.hooks.has(hookName)) {
-      Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" cannot run ${hookName}: the plugin is not running or has no ${hookName} hook`)
+      this.logPlugin(plugin, 'error', `Plugin "${plugin.manifest.name}" cannot run ${hookName}: the plugin is not running or has no ${hookName} hook`)
       return { ok: false, timedOut: false }
     }
     const controller = new AbortController()
@@ -89,18 +88,18 @@ class PluginManagerHooks {
     } catch (error) {
       if (error instanceof TimeoutError) {
         controller.abort(error)
-        Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" ${error.message}`)
+        this.logPlugin(plugin, 'error', `Plugin "${plugin.manifest.name}" ${error.message}`)
         return { ok: false, timedOut: true }
       }
       if (error instanceof PluginStoppedError) {
-        Logger.warn(`[PluginManager] Plugin "${plugin.manifest.name}" ${error.message}`)
+        this.logPlugin(plugin, 'warn', `Plugin "${plugin.manifest.name}" ${error.message}`)
         return { ok: false, timedOut: false }
       }
       if (error instanceof PluginProcessError) {
-        Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" ${hookName} failed: ${error.message}`)
+        this.logPlugin(plugin, 'error', `Plugin "${plugin.manifest.name}" ${hookName} failed: ${error.message}`)
         return { ok: false, timedOut: false }
       }
-      Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" ${hookName} threw an error`, error instanceof PluginHookError ? error.remoteStack || error.message : error)
+      this.logPlugin(plugin, 'error', `Plugin "${plugin.manifest.name}" ${hookName} threw an error`, error instanceof PluginHookError ? error.remoteStack || error.message : error)
       return { ok: false, timedOut: false }
     } finally {
       plugin.hookControllers.delete(controller)
@@ -184,7 +183,7 @@ class PluginManagerHooks {
       return { success: false, message: null, errors }
     }
 
-    Logger.info(`[PluginManager] User "${actionContext.user.username}" running action "${extension.name}" of plugin "${plugin.manifest.name}"`)
+    this.logPlugin(plugin, 'info', `User "${actionContext.user.username}" running action "${extension.name}" of plugin "${plugin.manifest.name}"`)
     let hookContext = actionContext
     if (plugin.manifest.apiVersion >= 1) {
       // The stable API passes plain JSON, not database models
@@ -214,7 +213,7 @@ class PluginManagerHooks {
     }
     const { panel, error } = normalizePanel(result.value)
     if (error) {
-      Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" returned an invalid panel for "${extension.name}": ${error}`)
+      this.logPlugin(plugin, 'error', `Plugin "${plugin.manifest.name}" returned an invalid panel for "${extension.name}": ${error}`)
       return { status: 500, error: 'Plugin returned an invalid panel' }
     }
     return { panel }
@@ -249,7 +248,7 @@ class PluginManagerHooks {
     }
     const { page: content, error } = normalizePage(result.value)
     if (error) {
-      Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" returned an invalid page for "${page.name}": ${error}`)
+      this.logPlugin(plugin, 'error', `Plugin "${plugin.manifest.name}" returned an invalid page for "${page.name}": ${error}`)
       return { status: 500, error: 'Plugin returned an invalid page' }
     }
     return { content }
@@ -273,7 +272,7 @@ class PluginManagerHooks {
     const found = findPageAction(rendered.content, action, typeof rowId === 'string' ? rowId : null)
     if (!found) return { status: 404, error: 'This action is not on the page. Load the page again.' }
     if (!plugin.hooks.has('onPageAction')) {
-      Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" page "${page.name}" has actions but the plugin has no onPageAction hook`)
+      this.logPlugin(plugin, 'error', `Plugin "${plugin.manifest.name}" page "${page.name}" has actions but the plugin has no onPageAction hook`)
       return { status: 500, error: 'Plugin page action failed' }
     }
 
@@ -289,7 +288,7 @@ class PluginManagerHooks {
     } else {
       data = { rowId: found.rowId }
     }
-    Logger.info(`[PluginManager] User "${user.username}" running action "${action}" on page "${page.name}" of plugin "${plugin.manifest.name}"`)
+    this.logPlugin(plugin, 'info', `User "${user.username}" running action "${action}" on page "${page.name}" of plugin "${plugin.manifest.name}"`)
     return this.callHook(plugin, 'onPageAction', await this.getUserContext(plugin, user), [page.name, action, data])
   }
 }

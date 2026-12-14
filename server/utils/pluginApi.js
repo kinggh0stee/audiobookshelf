@@ -34,7 +34,7 @@ const isPlainObject = (value) => !!value && typeof value === 'object' && !Array.
  * @typedef PluginApiV1
  * @property {1} apiVersion
  * @property {{ id: string, name: string, version: string, path: string, isDev: boolean, dataPath: string }} plugin dataPath: a folder for the plugin's files, kept when the plugin is updated
- * @property {{ debug: Function, info: Function, warn: Function, error: Function }} log Writes to the server log, prefixed with the plugin name
+ * @property {{ debug: Function, info: Function, warn: Function, error: Function }} log Writes to the server log, prefixed with the plugin name, and to the plugin's log
  * @property {{ on: (name: string, handler: (payload: Object) => any) => (() => void), names: readonly string[] }} events
  * @property {PluginStorageApi} storage
  * @property {() => Object<string, any>} getConfig The saved config, including password fields
@@ -169,7 +169,6 @@ function toPlainUser(user) {
  */
 function createPluginApiV1(manager, entry, extra = {}) {
   const { manifest } = entry
-  const prefix = `[Plugin:${manifest.name}]`
 
   const getStorage = () => (isPlainObject(entry.instance?.extraData) ? entry.instance.extraData : {})
 
@@ -184,10 +183,10 @@ function createPluginApiV1(manager, entry, extra = {}) {
       dataPath: manager.getDataPath(entry)
     },
     log: {
-      debug: (...args) => Logger.debug(prefix, ...args),
-      info: (...args) => Logger.info(prefix, ...args),
-      warn: (...args) => Logger.warn(prefix, ...args),
-      error: (...args) => Logger.error(prefix, ...args)
+      debug: (...args) => manager.logFromPlugin(entry, 'debug', args),
+      info: (...args) => manager.logFromPlugin(entry, 'info', args),
+      warn: (...args) => manager.logFromPlugin(entry, 'warn', args),
+      error: (...args) => manager.logFromPlugin(entry, 'error', args)
     },
     events: {
       names: manager.eventNames,

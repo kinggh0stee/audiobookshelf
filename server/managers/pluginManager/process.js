@@ -130,7 +130,10 @@ class PluginManagerProcess {
       cwd: dataPath,
       pingIntervalMs: this.pingIntervalMs,
       unresponsiveTimeoutMs: this.unresponsiveTimeoutMs,
-      log: (level, message) => Logger[level](`[Plugin:${manifest.name}]`, message),
+      log: (level, message, source) => {
+        if (source === 'server') this.logPlugin(plugin, level, `Plugin "${manifest.name}": ${message}`)
+        else this.logFromPlugin(plugin, level, [message])
+      },
       onApiCall: (method, args) => {
         if (plugin.process !== pluginProcess) throw new Error('The plugin is not running')
         return this.handleProcessApiCall(plugin, method, args)
@@ -138,7 +141,7 @@ class PluginManagerProcess {
       onSubscribe: (name) => {
         if (plugin.process !== pluginProcess || eventSubscriptions.has(name)) return
         if (!manifest.permissions.events.includes(name)) {
-          Logger.warn(`[PluginManager] Plugin "${manifest.name}" tried to subscribe to "${name}" without the permission`)
+          this.logPlugin(plugin, 'warn', `Plugin "${manifest.name}" tried to subscribe to "${name}" without the permission`)
           return
         }
         try {
@@ -147,7 +150,7 @@ class PluginManagerProcess {
             this.subscribe(plugin, name, (payload) => pluginProcess.send({ type: 'event', name, payload }))
           )
         } catch (error) {
-          Logger.warn(`[PluginManager] Plugin "${manifest.name}" cannot subscribe to "${name}": ${error.message}`)
+          this.logPlugin(plugin, 'warn', `Plugin "${manifest.name}" cannot subscribe to "${name}": ${error.message}`)
         }
       },
       onUnsubscribe: (name) => {
@@ -228,9 +231,9 @@ class PluginManagerProcess {
       plugin.status = 'restarting'
       plugin.error = `${reason}. Restarting in ${formatDuration(delay)}.`
     }
-    Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}": ${plugin.error}`)
+    this.logPlugin(plugin, 'error', `Plugin "${plugin.manifest.name}": ${plugin.error}`)
     // Clears the restart timer, so it is set after
-    this.cleanUp(plugin).catch((error) => Logger.error(`[PluginManager] Failed to clean up plugin "${plugin.manifest.name}"`, error))
+    this.cleanUp(plugin).catch((error) => this.logPlugin(plugin, 'error', `Failed to clean up plugin "${plugin.manifest.name}"`, error))
     this.notifyPluginsChanged()
     if (delay === undefined) return
 
@@ -242,9 +245,9 @@ class PluginManagerProcess {
         const updated = await this.rediscover(plugin)
         updated.crashTimes = plugin.crashTimes
         if (this.canStart(updated)) await this.start(updated)
-        Logger.info(`[PluginManager] Plugin "${updated.manifest?.name || updated.dirname}" ${updated.status === 'running' ? 'restarted' : `did not restart: ${updated.error || updated.status}`}`)
+        this.logPlugin(updated, 'info', `Plugin "${updated.manifest?.name || updated.dirname}" ${updated.status === 'running' ? 'restarted' : `did not restart: ${updated.error || updated.status}`}`)
         this.notifyPluginsChanged()
-      }).catch((error) => Logger.error(`[PluginManager] Failed to restart plugin "${plugin.manifest.name}"`, error))
+      }).catch((error) => this.logPlugin(plugin, 'error', `Failed to restart plugin "${plugin.manifest.name}"`, error))
     }, delay)
     timer.unref()
     plugin.restartTimer = timer
@@ -297,7 +300,7 @@ class PluginManagerProcess {
         if (plugin.runId !== runId || plugin.status !== 'running') return
         Promise.resolve()
           .then(() => handler(structuredClone(payload)))
-          .catch((error) => Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" handler for "${name}" failed`, error))
+          .catch((error) => this.logPlugin(plugin, 'error', `Plugin "${plugin.manifest.name}" handler for "${name}" failed`, error))
       })
     })
     const unsubscribe = () => {

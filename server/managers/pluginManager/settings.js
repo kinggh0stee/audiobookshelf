@@ -46,7 +46,7 @@ class PluginManagerSettings {
     await plugin.instance.save()
     // The plugin API in the plugin's process has a copy of the config
     if (plugin.process) plugin.process.send({ type: 'config', config: plugin.instance.config, allowedHosts: this.getAllowedHosts(plugin) })
-    Logger.info(`[PluginManager] Saved config for plugin "${plugin.manifest.name}"`)
+    this.logPlugin(plugin, 'info', `Saved config for plugin "${plugin.manifest.name}"`)
     return hookResult
   }
 
@@ -160,7 +160,7 @@ class PluginManagerSettings {
       record.config = { ...(isPlainObject(record.config) ? record.config : {}), ...values }
       record.changed('config', true)
     })
-    Logger.info(`[PluginManager] User "${user.username}" saved their settings for plugin "${plugin.manifest.name}"`)
+    this.logPlugin(plugin, 'info', `User "${user.username}" saved their settings for plugin "${plugin.manifest.name}"`)
     return hookResult
   }
 

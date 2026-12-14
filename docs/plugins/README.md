@@ -11,7 +11,9 @@ Plugins add features to Audiobookshelf that do not belong in the core server. Th
 - [Plugin repositories](#plugin-repositories)
 - [Isolation and permissions](#isolation-and-permissions)
 - [Writing a plugin](#writing-a-plugin)
+- [Tools for plugin authors](#tools-for-plugin-authors)
 - [HTTP API](#http-api)
+- [For app developers](#for-app-developers)
 - [Not done yet](#not-done-yet)
 
 ## Enabling plugins
@@ -82,7 +84,13 @@ A restore keeps which plugins are approved and enabled, where they were installe
 
 ### Development plugins folder
 
-Set `DEV_PLUGINS_PATH` to a folder to load plugins from it too. Plugins in it run without approval, so you can change their code and click **Reload**. They cannot be uninstalled from the web client. Use it only on development servers: anyone who can write to that folder can run code on the server.
+Set `DEV_PLUGINS_PATH` to a folder to load plugins from it too. Plugins in it run without approval, and the server reloads a plugin when its files change: half a second after the last change, so an editor that saves several files causes one reload. Folders that are added to it or removed from it are found too. Changes to hidden files and folders, `node_modules` and files whose names end with `~` are ignored. Plugin folders that are symlinks are watched at their real path, so you can link a plugin you work on somewhere else. **Reload** still works, for example when the folder is on a network share where changes are not seen.
+
+Development plugins cannot be uninstalled from the web client. Use the folder only on development servers: anyone who can write to it can run code on the server.
+
+### Plugin logs
+
+Each plugin's settings page shows its recent log lines: what it logged with `context.log`, what its process printed, and what the server logged about it, such as errors from its hooks, crashes, and results that the server rejected. New lines appear as they are written. You can filter them by level, copy them and clear them. The server keeps the last 500 lines of each plugin in memory, so they are gone after a restart. The server log keeps all of them.
 
 ## Plugin repositories
 
@@ -231,7 +239,15 @@ Hosts are checked when the plugin opens a connection, with `fetch`, `http`, `htt
 
 ## Writing a plugin
 
-See [`example-plugin`](example-plugin) for a working plugin that uses most of the plugin API, and [`example-metadata-provider`](example-metadata-provider) for a metadata provider.
+The quickest start is a copy of the starter plugin, see [Tools for plugin authors](#tools-for-plugin-authors). These examples work and are tested:
+
+| Example                                                          | Shows                                                                                                                                                       |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`starter-plugin`](starter-plugin)                               | The smallest useful plugin: a setting, an action on the item page, storage for each user, and tests                                                         |
+| [`example-plugin`](example-plugin)                               | Most of the plugin API: a prompt, panels, a page with a table and buttons, a job, an API route, settings for each user, translations and server events      |
+| [`example-metadata-provider`](example-metadata-provider)         | A metadata provider for **Match**                                                                                                                           |
+| [`example-discord-notifications`](example-discord-notifications) | Posts new books, new podcast episodes and finished books to a Discord channel. Batches messages, handles rate limits, and lets each user opt in.            |
+| [`example-progress-webhook`](example-progress-webhook)           | Sends listening progress to a webhook for another service. Throttles updates, queues failed ones and retries them in a job, and shows each user their syncs |
 
 ```
 example-plugin/
@@ -686,6 +702,75 @@ Plugins without `apiVersion`, like the ones written for the first proposal in di
 
 Sequelize hooks that a version 0 plugin adds in `init`, for example on `Database.mediaProgressModel`, are not removed when the plugin stops. Remove them in `shutdown`, or use version 1 and server events.
 
+## Tools for plugin authors
+
+Everything here is in [`docs/plugins`](.) and needs only Node.js. None of it is needed to run a plugin.
+
+### Create a plugin
+
+```sh
+node docs/plugins/create-plugin.js my-plugin --name "My Plugin"
+```
+
+This copies the [starter plugin](starter-plugin) to `my-plugin`, gives it a new `id` and the name, and copies the SDK files below into `my-plugin/sdk`, so the plugin does not depend on this repository. Then:
+
+```sh
+cd my-plugin
+node --test               # run the plugin's tests
+```
+
+To try it on a server, put the folder in a [development plugins folder](#development-plugins-folder), or start the server with `ALLOW_PLUGINS=1 DEV_PLUGINS_PATH=/path/to/folder-with-plugins`. The server reloads the plugin when you save a file.
+
+### Types
+
+[`sdk/audiobookshelf-plugin.d.ts`](sdk/audiobookshelf-plugin.d.ts) describes the manifest, the `context`, every hook, server events and their payloads, and what hooks can return, such as page blocks and panels. Editors that understand TypeScript, like VS Code, use it in JavaScript files too:
+
+```js
+// @ts-check
+/** @typedef {import('./sdk/audiobookshelf-plugin').PluginHooks} Hooks */
+
+/** @type {Hooks['onAction']} */
+module.exports.onAction = async (context, extensionName, target, data) => {
+  // context, its properties and the return value are checked and completed by the editor
+}
+```
+
+The starter plugin is set up for this, and `npm run typecheck` checks the whole plugin after `npm install --save-dev typescript @types/node`.
+
+### Manifest schema
+
+[`sdk/manifest.schema.json`](sdk/manifest.schema.json) is a JSON schema for `manifest.json`. Add `"$schema": "./sdk/manifest.schema.json"` to the manifest, and editors check it and complete it as you type. The server ignores `$schema`. The server checks more than the schema can, such as the hooks the manifest needs, so a manifest the schema accepts can still be refused: the reason is on the Plugins page.
+
+### Test kit
+
+[`sdk/plugin-test-kit.js`](sdk/plugin-test-kit.js) runs a plugin's hooks with a `context` like the one the server passes, without a server. It has no dependencies and works with any test runner, such as `node --test`.
+
+```js
+const { createPluginTester } = require('./sdk/plugin-test-kit')
+
+const tester = createPluginTester(pluginFolder, {
+  config: { greeting: 'Hi' }, // saved settings; defaults come from the form fields
+  users: [{ id: 'u1', username: 'alice', type: 'user', config: { shareFinished: true } }],
+  libraryItems: [{ id: 'li1', mediaType: 'book', media: { metadata: { title: 'Dune' } } }]
+})
+await tester.start() // runs init
+const result = await tester.run('onAction', { user: { id: 'u1', username: 'alice', type: 'user' } }, 'sayHello', 'item.detail.actions', {})
+await tester.emit('mediaProgress.finished', { userId: 'u1', libraryItemId: 'li1' })
+await tester.stop() // runs shutdown
+```
+
+| Function or property                                 | Description                                                                                                           |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `run(hook, props, ...args)`                          | Runs a hook with a `context` that has `props`, such as `user` or `libraryItem`, and returns what it returned          |
+| `emit(event, payload)`                               | Runs the plugin's handlers for a server event. Returns `{ handlers, errors }`: errors are logged, as the server does. |
+| `saveConfig(values)`, `saveUserConfig(user, values)` | Runs `onConfigSave` or `onUserConfigSave`, then saves the values                                                      |
+| `config`, `storage`, `getUserStorage(id)`            | Copies of the saved settings, the plugin's storage and a user's storage                                               |
+| `logs`                                               | What the plugin logged: `[{ level, message }]`                                                                        |
+| `handlerCount(event)`                                | The number of handlers the plugin added for an event                                                                  |
+| `loadPlugin(folder)`                                 | Reads and checks the manifest and `index.js` without running anything                                                 |
+
+Like the server, the kit copies values as JSON between the test and the plugin, checks the plugin's [permissions](#isolation-and-permissions), applies the storage limits, and aborts `context.signal` when a hook takes longer than `timeoutMs` (30 seconds). It does not check form values, what `onPage`, `onPanel`, `onRequest` and `onMetadataSearch` return, or network access: the server does, and logs what it rejects in the [plugin's log](#plugin-logs).
+
 ## HTTP API
 
 All routes return `404` when plugins are off.
@@ -705,7 +790,9 @@ All routes return `404` when plugins are off.
 | `GET /api/plugins/:id/panels/:extension?entityId=…` | users     | Runs `onPanel` for a panel extension and returns `{ panel }`. `panel` is `null` when there is nothing to show.                                                                                                                                                                                                                          |
 | `GET /api/plugins/:id/pages/:page?language=de`      | the page  | Runs `onPage` and returns `{ plugin, page, content }`. `content` holds the checked `title` and `blocks`.                                                                                                                                                                                                                                |
 | `POST /api/plugins/:id/pages/:page/action`          | the page  | Body `{ "action": "name", "rowId": "...", "values": { ... }, "language": "de" }`. Runs `onPageAction` if the action is on the page, and returns `{ message }`. `404` if it is not, `400` for invalid values or an `{ error }`.                                                                                                          |
-| `GET /api/plugins/extensions?lang=de`               | users     | The extensions the user can use, grouped by plugin. With `lang`, `strings` holds each plugin's translations for that language.                                                                                                                                                                                                          |
+| `GET /api/plugins/extensions?lang=de`               | users     | `{ plugins, capabilities }`: the extensions the user can use, grouped by plugin, and [what clients can be sent](#for-app-developers). With `lang`, `strings` holds each plugin's translations for that language.                                                                                                                        |
+| `GET /api/plugins/:id/logs?after=…`                 | admin     | `{ entries }`: the plugin's [recent log lines](#plugin-logs), oldest first, each `{ id, timestamp, level, source, message }`. `source` is `plugin` or `server`. With `after`, only lines with a higher `id`.                                                                                                                            |
+| `DELETE /api/plugins/:id/logs`                      | admin     | Clears the plugin's recent log lines. The server log keeps them.                                                                                                                                                                                                                                                                        |
 | `GET /api/plugins/user-settings`                    | users     | The running plugins with `userConfig`, with the user's settings. Passwords are left out.                                                                                                                                                                                                                                                |
 | `POST /api/plugins/:id/user-config`                 | users     | Body `{ "config": { ... } }`. Validates the user's settings, calls `onUserConfigSave`, and saves them.                                                                                                                                                                                                                                  |
 | `/api/plugins/:id/routes/...`                       | the route | The plugin's [API routes](#api-routes)                                                                                                                                                                                                                                                                                                  |
@@ -715,13 +802,33 @@ All routes return `404` when plugins are off.
 | `GET /api/plugins/catalog?refresh=1`                | admin     | The plugins in all repositories, with what can be installed. `refresh=1` downloads the indexes again.                                                                                                                                                                                                                                   |
 | `POST /api/plugins/install`                         | root      | Body `{ "repositoryId": "...", "pluginId": "...", "version": "1.0.0", "permissions": { ... } }`. Installs or updates a plugin. Without `version`, installs the newest version that works with this server. `permissions` are the permissions the root user was shown: a plugin that needs more is installed with `needsApproval: true`. |
 
-When plugins are enabled, the login and `POST /api/authorize` responses include `plugins`: each running plugin's `id`, `name`, `version`, `hasUserConfig`, and the `extensions` and `pages` the user can use. Plugin settings are never sent to non-admin users.
+When plugins are enabled, the login and `POST /api/authorize` responses include `plugins`: each running plugin's `id`, `name`, `version`, `hasUserConfig`, and the `extensions` and `pages` the user can use. They also include `pluginCapabilities`, see [For app developers](#for-app-developers). Plugin settings are never sent to non-admin users.
 
-When plugins start, stop or change, the server sends the socket event `plugins_updated`, without data, to all clients. Clients then load `GET /api/plugins/extensions` again. When a job starts or finishes, admins get the socket event `plugin_job_updated` with `{ pluginId, job }`.
+When plugins start, stop or change, the server sends the socket event `plugins_updated`, without data, to all clients. Clients then load `GET /api/plugins/extensions` again. When a job starts or finishes, admins get the socket event `plugin_job_updated` with `{ pluginId, job }`. After an admin's client sends the socket event `plugin_log_listen` with a plugin id, it gets the socket event `plugin_log` with `{ pluginId, entry }` for each new log line of that plugin, until it sends `plugin_log_unlisten` with the id.
+
+## For app developers
+
+Plugins can add actions, panels, pages and settings that apps show. The web client shows all of them. Other apps, such as the mobile apps, can add support for them one at a time. The login response and `GET /api/plugins/extensions` include what this server can send, so an app can tell what it is missing:
+
+```json
+{
+  "version": 1,
+  "extensionTargets": ["item.detail.actions", "item.detail.panel", "..."],
+  "panelTargets": ["item.detail.panel"],
+  "pageBlockTypes": ["heading", "text", "stats", "table", "links", "form", "buttons"],
+  "formFieldTypes": ["text", "textarea", "password", "number", "checkbox", "select", "..."]
+}
+```
+
+- `version` changes only when the format of extensions, panels or pages changes so that apps written for the old format cannot show them. Show no plugin content when it is higher than the version your app knows.
+- New extension targets, page block types and form field types can be added without a new `version`. Skip extensions whose `target` you do not know. Skip page blocks whose `type` you do not know.
+- Do not show a prompt, a settings form or a page form that has a form field whose `type` you do not know: the server refuses values that are missing for required fields. Instead, open the page in the web client, or say that the web client is needed.
+- Every plugin page can be opened in the web client at `/plugins/{pluginId}/{pageName}`, below the server's address and base path. An app can open it there instead of showing it itself.
+- Run actions with `POST /api/plugins/:id/action` and load panels and pages with the routes above. The server checks access, so an app does not need to.
 
 ## Not done yet
 
 - Stronger isolation. The permission model and the network limits catch mistakes, but they do not stop a plugin written to get around them, and they are missing in `pkg` builds. Running plugins in containers, or with operating system sandboxes, would.
-- Extensions in the mobile apps. The apps do not show plugin actions, panels, pages or user settings yet.
+- Extensions in the mobile apps. The apps do not show plugin actions, panels, pages or user settings yet. The server tells them [what plugins can add](#for-app-developers), so they can add support for it over time.
 - Plugin pages with their own HTML and scripts, in a sandboxed iframe, for what blocks cannot show.
 - Signed plugins. A repository's index and its zips usually come from the same place, so whoever controls a repository can serve any code.

@@ -188,7 +188,9 @@ class Watcher extends events_1.EventEmitter {
             if (this.watcherExists(folderPath, options, handler, filePath))
                 continue;
             try {
-                const watcherOptions = (!options.recursive || (constants_1.HAS_NATIVE_RECURSION && options.native !== false)) ? options : { ...options, recursive: false }, // Ensuring recursion is explicitly disabled if not available
+                // Node 24 added an "ignore" option to fs.watch, which calls it with paths relative to the folder. This watcher's "ignore" takes absolute paths and is applied by the handler, so it is not passed on.
+                const { ignore: _ignore, ...fsWatchOptions } = options;
+                const watcherOptions = (!options.recursive || (constants_1.HAS_NATIVE_RECURSION && options.native !== false)) ? fsWatchOptions : { ...fsWatchOptions, recursive: false }, // Ensuring recursion is explicitly disabled if not available
                     watcher = fs_1.default.watch(folderPath, watcherOptions), watcherConfig = { watcher, handler, options, folderPath, filePath }, watcherHandler = watcherHandlerLast = await this.watcherAdd(watcherConfig, baseWatcherHandler);
                 const isRoot = this._roots.has(filePath || folderPath);
                 if (isRoot) {

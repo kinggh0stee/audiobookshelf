@@ -810,6 +810,161 @@ module.exports.onConfigSave = async (context, config) => {
       expect(PluginManager.plugins).to.deep.equal([])
       expect(PluginManager.loadError).to.include(devPluginsPath)
     })
+
+    describe('reloading when files change', () => {
+      /** Wait until check() returns true */
+      async function waitFor(check, timeoutMs = 5000) {
+        const start = Date.now()
+        while (!check()) {
+          if (Date.now() - start > timeoutMs) throw new Error('Timed out waiting for development plugins to reload')
+          await new Promise((resolve) => setTimeout(resolve, 20))
+        }
+      }
+      const devInit = () => PluginManager.init({ pluginsPath, devPluginsPath, enabled: true, devReloadDelayMs: 50 })
+      const devEntry = (dirname = 'example') => PluginManager.plugins.find((p) => p.isDev && p.dirname === dirname)
+      const changeIndex = (basePath = devPluginsPath) => fs.writeFile(Path.join(basePath, 'example', 'index.js'), `${TEST_PLUGIN_INDEX}\n// changed\n`)
+
+      it('should reload a development plugin when its files change, and tell clients', async () => {
+        await writePlugin('example', exampleManifest(), TEST_PLUGIN_INDEX, { approve: false, basePath: devPluginsPath })
+        await devInit()
+        expect(PluginManager.devWatcher).to.not.be.null
+        expect(calls('example', 'init')).to.have.length(1)
+        const emitter = sinon.spy(SocketAuthority, 'emitter')
+
+        await changeIndex()
+        await waitFor(() => calls('example', 'init').length === 2 && devEntry()?.status === 'running' && emitter.calledWith('plugins_updated'))
+        expect(calls('example', 'shutdown')).to.have.length(1)
+        expect(Logger.info.calledWithMatch('Reloaded development plugin "example" after its files changed')).to.be.true
+      })
+
+      it('should start a plugin added to the development folder, and remove a plugin whose folder is removed', async () => {
+        await devInit()
+        expect(PluginManager.plugins).to.deep.equal([])
+
+        await writePlugin('example', exampleManifest(), TEST_PLUGIN_INDEX, { approve: false, basePath: devPluginsPath })
+        await waitFor(() => PluginManager.getPlugin(PLUGIN_ID)?.status === 'running')
+        expect(PluginManager.getPlugin(PLUGIN_ID).isDev).to.be.true
+
+        await fs.rm(Path.join(devPluginsPath, 'example'), { recursive: true, force: true })
+        await waitFor(() => PluginManager.plugins.length === 0)
+        expect(calls('example', 'shutdown')).to.have.length(1)
+      })
+
+      it('should not reload for changes to hidden files, node_modules or backup files', async () => {
+        const pluginPath = await writePlugin('example', exampleManifest(), TEST_PLUGIN_INDEX, { approve: false, basePath: devPluginsPath })
+        await fs.mkdir(Path.join(pluginPath, 'node_modules', 'lib'), { recursive: true })
+        await devInit()
+
+        await fs.writeFile(Path.join(pluginPath, 'node_modules', 'lib', 'index.js'), 'module.exports = 1')
+        await fs.mkdir(Path.join(pluginPath, '.cache'))
+        await fs.writeFile(Path.join(pluginPath, '.cache', 'state.json'), '{}')
+        await fs.writeFile(Path.join(pluginPath, 'index.js~'), '')
+        await new Promise((resolve) => setTimeout(resolve, 400))
+        expect(calls('example', 'init')).to.have.length(1)
+
+        // Files in other folders do reload it
+        await fs.mkdir(Path.join(pluginPath, 'lib'))
+        await fs.writeFile(Path.join(pluginPath, 'lib', 'util.js'), 'module.exports = 2')
+        await waitFor(() => calls('example', 'init').length === 2 && devEntry()?.status === 'running')
+      })
+
+      it('should show a broken manifest after a change, and start the plugin once it is fixed', async () => {
+        await writePlugin('example', exampleManifest(), TEST_PLUGIN_INDEX, { approve: false, basePath: devPluginsPath })
+        await devInit()
+        const manifestPath = Path.join(devPluginsPath, 'example', 'manifest.json')
+
+        await fs.writeFile(manifestPath, '{ "id": ')
+        await waitFor(() => devEntry()?.status === 'failed')
+        expect(devEntry().error).to.include('manifest.json is not valid JSON')
+        expect(calls('example', 'shutdown')).to.have.length(1)
+
+        await fs.writeFile(manifestPath, JSON.stringify(exampleManifest()))
+        await waitFor(() => devEntry()?.status === 'running')
+        expect(calls('example', 'init')).to.have.length(2)
+      })
+
+      it('should keep a disabled development plugin stopped when its files change', async () => {
+        await writePlugin('example', exampleManifest(), TEST_PLUGIN_INDEX, { approve: false, basePath: devPluginsPath })
+        await devInit()
+        await PluginManager.disablePlugin(PLUGIN_ID)
+        const disabledEntry = devEntry()
+
+        await changeIndex()
+        await waitFor(() => devEntry() !== disabledEntry)
+        expect(devEntry().status).to.equal('disabled')
+        expect(calls('example', 'init')).to.have.length(1)
+      })
+
+      it('should reload a plugin whose folder is a symlink when files in the linked folder change', async () => {
+        const sourcePath = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-dev-plugin-source-'))
+        try {
+          const pluginPath = await writePlugin('example', exampleManifest(), TEST_PLUGIN_INDEX, { approve: false, basePath: sourcePath })
+          await symlinkFolder(pluginPath, Path.join(devPluginsPath, 'example'))
+          await devInit()
+          expect(calls('example', 'init')).to.have.length(1)
+
+          await changeIndex(sourcePath)
+          await waitFor(() => calls('example', 'init').length === 2 && devEntry()?.status === 'running')
+        } finally {
+          await fs.rm(sourcePath, { recursive: true, force: true })
+        }
+      })
+
+      it('should stop watching when plugins are turned off, and not watch when watchDevPlugins is false', async () => {
+        await devInit()
+        expect(PluginManager.devWatcher).to.not.be.null
+        await PluginManager.init({ enabled: false })
+        expect(PluginManager.devWatcher).to.be.null
+
+        await PluginManager.init({ pluginsPath, devPluginsPath, enabled: true, watchDevPlugins: false })
+        expect(PluginManager.devWatcher).to.be.null
+      })
+    })
+  })
+
+  describe('plugin logs', () => {
+    // With full access the plugin runs inside the server. Without extensions it needs no onAction hook.
+    const v1Manifest = (overrides = {}) => exampleManifest({ apiVersion: 1, permissions: { fullAccess: true }, extensions: [], ...overrides })
+
+    it('should keep what a plugin logs and what the server logs about it', async () => {
+      await writePlugin('example', v1Manifest(), "module.exports.init = (context) => { context.log.info('Hello', { count: 2 }); context.log.debug('Details') }")
+      await PluginManager.init({ pluginsPath, enabled: true })
+
+      expect(PluginManager.logs.get(PLUGIN_ID).map((entry) => [entry.source, entry.level, entry.message])).to.deep.equal([
+        ['plugin', 'info', 'Hello { count: 2 }'],
+        ['plugin', 'debug', 'Details'],
+        ['server', 'info', 'Started plugin "example" v1.0.0']
+      ])
+      // The server log gets them too
+      expect(Logger.info.calledWith('[Plugin:example]', 'Hello', { count: 2 })).to.be.true
+      expect(Logger.info.calledWith('[PluginManager] Started plugin "example" v1.0.0')).to.be.true
+    })
+
+    it('should keep why a plugin failed, with the error', async () => {
+      await writePlugin('example', v1Manifest(), "module.exports.init = () => { throw new Error('init exploded') }")
+      await PluginManager.init({ pluginsPath, enabled: true })
+
+      const [entry] = PluginManager.logs.get(PLUGIN_ID)
+      expect(entry).to.include({ source: 'server', level: 'error' })
+      expect(entry.message).to.include('Plugin "example" init failed').and.to.include('init exploded')
+    })
+
+    it('should send new lines to the admins who listen to the plugin', async () => {
+      const emit = sinon.stub(SocketAuthority, 'pluginLogEmitter')
+      await writePlugin('example', v1Manifest(), "module.exports.init = (context) => context.log.warn('Careful')")
+      await PluginManager.init({ pluginsPath, enabled: true })
+      expect(emit.calledWithMatch(PLUGIN_ID, { level: 'warn', message: 'Careful', source: 'plugin' })).to.be.true
+    })
+
+    it('should keep the lines when a plugin is reloaded, and clear them when plugins load again from the start', async () => {
+      await writePlugin('example', v1Manifest(), "module.exports.init = (context) => context.log.info('Hello')")
+      await PluginManager.init({ pluginsPath, enabled: true })
+      await PluginManager.reloadPlugin(PLUGIN_ID)
+      expect(PluginManager.logs.get(PLUGIN_ID).map((entry) => entry.message)).to.deep.equal(['Hello', 'Started plugin "example" v1.0.0', 'Stopped plugin "example"', 'Hello', 'Started plugin "example" v1.0.0'])
+
+      await PluginManager.init({ enabled: false })
+      expect(PluginManager.logs.get(PLUGIN_ID)).to.deep.equal([])
+    })
   })
 
   describe('plugin API v1', () => {
@@ -1460,6 +1615,29 @@ for (const hook of ['onAction', 'onPanel', 'onJob', 'onRequest', 'onMetadataSear
         await PluginManager.enablePlugin(PLUGIN_ID, { hash: PluginManager.getPlugin(PLUGIN_ID).hash })
         expect(PluginManager.getPluginsForUser(reader).map((p) => [p.name, p.extensions.length, p.hasUserConfig])).to.deep.equal([['features', 0, true]])
       })
+    })
+  })
+
+  describe('getCapabilities', () => {
+    it('should list what the server accepts in manifests and plugin pages', () => {
+      const { EXTENSION_TARGETS, PANEL_EXTENSION_TARGETS, FORM_FIELD_TYPES } = require('../../../server/utils/pluginManifest')
+      const { PAGE_BLOCK_TYPES } = require('../../../server/utils/pluginResults')
+      const capabilities = PluginManager.getCapabilities()
+      expect(capabilities).to.deep.equal({
+        version: 1,
+        extensionTargets: EXTENSION_TARGETS,
+        panelTargets: PANEL_EXTENSION_TARGETS,
+        pageBlockTypes: PAGE_BLOCK_TYPES,
+        formFieldTypes: FORM_FIELD_TYPES
+      })
+      for (const target of capabilities.panelTargets) {
+        expect(capabilities.extensionTargets).to.include(target)
+      }
+    })
+
+    it('should return copies that callers can change', () => {
+      PluginManager.getCapabilities().extensionTargets.push('changed')
+      expect(PluginManager.getCapabilities().extensionTargets).to.not.include('changed')
     })
   })
 

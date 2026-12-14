@@ -31,7 +31,7 @@ class PluginHookError extends Error {
  * @property {string[]} execArgv Node options for the process, e.g. permission model flags
  * @property {Object<string, string>} env environment variables of the process. Nothing else is passed on from the server.
  * @property {string} cwd
- * @property {(level: 'debug'|'info'|'warn'|'error', message: string) => void} log writes a message from the plugin to the server log
+ * @property {(level: 'debug'|'info'|'warn'|'error', message: string, source?: 'server') => void} log writes a message from the plugin to the server log. source "server": a message about the process, not from the plugin.
  * @property {(method: string, args: Object) => Promise<*>} onApiCall the plugin API asks the server for something. Throw to send an error back.
  * @property {(name: string) => void} onSubscribe the plugin subscribed to a server event
  * @property {(name: string) => void} onUnsubscribe
@@ -92,7 +92,7 @@ class PluginProcess extends EventEmitter {
       const ready = waitFor('ready')
       this.child = fork(HOST_PATH, [], { execArgv, env, cwd, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'json' })
       this.child.on('message', (message) => this.handleMessage(message))
-      this.child.on('error', (error) => this.options.log('error', `Plugin process error: ${error.message}`))
+      this.child.on('error', (error) => this.options.log('error', `Plugin process error: ${error.message}`, 'server'))
       this.child.on('exit', (code, signal) => this.handleExit(code, signal))
       this.forwardOutput(this.child.stdout, 'info')
       this.forwardOutput(this.child.stderr, 'warn')
@@ -154,7 +154,7 @@ class PluginProcess extends EventEmitter {
       this.child.send(message)
       return true
     } catch (error) {
-      this.options.log('error', `Failed to send "${message.type}" to the plugin process: ${error.message}`)
+      this.options.log('error', `Failed to send "${message.type}" to the plugin process: ${error.message}`, 'server')
       return false
     }
   }
