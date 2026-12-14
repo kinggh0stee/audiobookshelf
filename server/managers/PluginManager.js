@@ -7,10 +7,12 @@ const SocketAuthority = require('../SocketAuthority')
 const ServerEvents = require('../ServerEvents')
 const { version: serverVersion } = require('../../package.json')
 const { isSameOrSubPath } = require('../utils/fileUtils')
-const { validatePluginManifest, getDefaultFormValues, redactSecrets } = require('../utils/pluginManifest')
+const { validatePluginManifest, getDefaultFormValues, redactSecrets, EXTENSION_TARGETS, PANEL_EXTENSION_TARGETS, FORM_FIELD_TYPES } = require('../utils/pluginManifest')
 const { hashPluginFolder, clearRequireCache } = require('../utils/pluginFiles')
 const { PluginError } = require('../utils/pluginError')
 const { PluginHookError } = require('../utils/pluginProcess')
+const { PluginLogs, formatLogArgs } = require('../utils/pluginLogs')
+const { PAGE_BLOCK_TYPES } = require('../utils/pluginResults')
 const { OPTIONAL_HOOKS, HOOK_NAMES, INSTALL_TEMP_PREFIX, BACKUP_TEMP_PREFIX, DOWNLOAD_TEMP_PREFIX, isPlainObject, realpathOrResolve, formatDuration, withTimeout } = require('./pluginManager/shared')
 
 /** A plugin init that takes longer than this is marked as failed so the server can start */
@@ -30,6 +32,15 @@ const DEFAULT_UNRESPONSIVE_TIMEOUT_MS = 60000
 const DEFAULT_RESTART_DELAYS_MS = [1000, 5000, 15000, 30000, 60000]
 /** Heap size limit of each plugin process, env PLUGIN_MEMORY_LIMIT_MB */
 const DEFAULT_PROCESS_MEMORY_MB = 512
+/** Development plugins reload once their files have not changed for this long */
+const DEFAULT_DEV_RELOAD_DELAY_MS = 500
+/**
+ * Version of the format of the extensions, panels and pages that clients get. It changes only when
+ * the format changes so that clients written for the old format cannot show it. New extension
+ * targets, page block types and form field types do not change it: clients skip the ones they do not know.
+ */
+const CLIENT_FORMAT_VERSION = 1
+
 /**
  * @typedef {import('../utils/pluginManifest').PluginManifest} PluginManifest
  * @typedef {import('../utils/pluginManifest').PluginExtension} PluginExtension
@@ -86,6 +97,13 @@ const DEFAULT_PROCESS_MEMORY_MB = 512
  *
  * @typedef {'running'|'starting'|'restarting'|'disabled'|'awaitingApproval'|'failed'} PluginStatus
  *
+ * @typedef PluginClientCapabilities What plugins can add to clients on this server
+ * @property {number} version version of the format of extensions, panels and pages (CLIENT_FORMAT_VERSION)
+ * @property {string[]} extensionTargets where plugin extensions can be shown
+ * @property {string[]} panelTargets the extension targets that are panels, with content from GET /api/plugins/:id/panels/:extension
+ * @property {string[]} pageBlockTypes blocks plugin pages can have
+ * @property {string[]} formFieldTypes fields that prompts, settings forms and page forms can have
+ *
  * @typedef PluginEntry
  * @property {string} dirname Folder name in the plugins directory
  * @property {string} path Absolute path to the plugin folder
@@ -141,6 +159,39 @@ class PluginManager {
     this.lifecycleQueue = Promise.resolve()
     /** @type {Map<string, Promise<void>>} Writes to each plugin storage and each user's plugin data happen one at a time */
     this.storageQueues = new Map()
+    /** @type {PluginDevWatcher|null} Reloads development plugins when their files change */
+    this.devWatcher = null
+    /** Recent log lines of each plugin, by plugin id. Admins who have a plugin's page open get new lines live. */
+    this.logs = new PluginLogs()
+    this.logs.onEntry((pluginId, entry) => SocketAuthority.pluginLogEmitter(pluginId, entry))
+  }
+
+  /**
+   * Write a message about a plugin to the server log and to the plugin's log
+   *
+   * @param {PluginEntry|PluginManifest} target the plugin, or its manifest
+   * @param {'debug'|'info'|'warn'|'error'} level
+   * @param {string} message
+   * @param {*} [details] e.g. an error, written after the message
+   */
+  logPlugin(target, level, message, details) {
+    if (details === undefined) Logger[level](`[PluginManager] ${message}`)
+    else Logger[level](`[PluginManager] ${message}`, details)
+    const pluginId = target && 'dirname' in target ? target.manifest?.id : target?.id
+    this.logs.add(pluginId, level, details === undefined ? message : formatLogArgs([message, details]), 'server')
+  }
+
+  /**
+   * Write a message from a plugin to the server log and to the plugin's log
+   *
+   * @param {PluginEntry} plugin
+   * @param {'debug'|'info'|'warn'|'error'} level
+   * @param {any[]} args what the plugin logged
+   */
+  logFromPlugin(plugin, level, args) {
+    const logLevel = ['debug', 'info', 'warn', 'error'].includes(level) ? level : 'info'
+    Logger[logLevel](`[Plugin:${plugin.manifest.name}]`, ...args)
+    this.logs.add(plugin.manifest.id, logLevel, formatLogArgs(args), 'plugin')
   }
 
   get PluginError() {
@@ -150,6 +201,11 @@ class PluginManager {
   /** @returns {readonly string[]} server events plugins can subscribe to */
   get eventNames() {
     return ServerEvents.eventNames
+  }
+
+  /** @returns {string[]} the hooks a plugin can export from index.js */
+  get hookNames() {
+    return [...HOOK_NAMES]
   }
 
   /** @returns {string} the plugins folder, {MetadataPath}/plugins */
@@ -208,6 +264,8 @@ class PluginManager {
    * @param {number} [options.unresponsiveTimeoutMs] A plugin process that does not answer pings for this long is restarted
    * @param {number[]} [options.restartDelaysMs] Wait before each restart of a plugin process that crashed
    * @param {number} [options.processMemoryMb] Heap size limit of each plugin process. Defaults to env PLUGIN_MEMORY_LIMIT_MB or 512.
+   * @param {boolean} [options.watchDevPlugins] Reload development plugins when their files change
+   * @param {number} [options.devReloadDelayMs] Wait for changes to stop for this long before reloading development plugins
    */
   init({
     podcastManager = null,
@@ -221,10 +279,14 @@ class PluginManager {
     pingIntervalMs = DEFAULT_PING_INTERVAL_MS,
     unresponsiveTimeoutMs = DEFAULT_UNRESPONSIVE_TIMEOUT_MS,
     restartDelaysMs = DEFAULT_RESTART_DELAYS_MS,
-    processMemoryMb = Number(process.env.PLUGIN_MEMORY_LIMIT_MB) || DEFAULT_PROCESS_MEMORY_MB
+    processMemoryMb = Number(process.env.PLUGIN_MEMORY_LIMIT_MB) || DEFAULT_PROCESS_MEMORY_MB,
+    watchDevPlugins = true,
+    devReloadDelayMs = DEFAULT_DEV_RELOAD_DELAY_MS
   } = {}) {
     return this.runExclusive(async () => {
+      this.stopDevWatcher()
       await this.stopAll()
+      this.logs.clearAll()
       this.enabled = !!enabled
       this.plugins = []
       this.loadError = null
@@ -261,6 +323,7 @@ class PluginManager {
 
       await this.removeTempFolders()
       await this.loadAll()
+      if (this.devPluginsPath && watchDevPlugins && !this.loadError) await this.startDevWatcher(devReloadDelayMs)
     })
   }
 
@@ -446,7 +509,7 @@ class PluginManager {
     } catch (error) {
       plugin.status = 'failed'
       plugin.error = error.message
-      Logger.error(`[PluginManager] Plugin in "${plugin.path}" cannot be loaded: ${error.message}`)
+      this.logPlugin(plugin, 'error', `Plugin in "${plugin.path}" cannot be loaded: ${error.message}`)
     }
     return plugin
   }
@@ -535,7 +598,7 @@ class PluginManager {
     } catch (error) {
       plugin.status = 'failed'
       plugin.error = error.message
-      Logger.error(`[PluginManager] Failed to load plugin "${manifest.name}"`, error)
+      this.logPlugin(plugin, 'error', `Failed to load plugin "${manifest.name}"`, error)
       await this.cleanUp(plugin)
       return
     }
@@ -545,11 +608,11 @@ class PluginManager {
       await withTimeout(this.invokeHook(plugin, 'init', {}, []), this.initTimeoutMs, `timed out after ${formatDuration(this.initTimeoutMs)}`)
       plugin.status = 'running'
       this.scheduleJobs(plugin)
-      Logger.info(`[PluginManager] Started plugin "${manifest.name}" v${manifest.version}${plugin.isDev ? ' (development)' : ''}${plugin.process ? ` in its own process (pid ${plugin.process.pid})` : ''}`)
+      this.logPlugin(plugin, 'info', `Started plugin "${manifest.name}" v${manifest.version}${plugin.isDev ? ' (development)' : ''}${plugin.process ? ` in its own process (pid ${plugin.process.pid})` : ''}`)
     } catch (error) {
       plugin.status = 'failed'
       plugin.error = `init failed: ${error?.message || error}`
-      Logger.error(`[PluginManager] Plugin "${manifest.name}" init failed`, error instanceof PluginHookError ? error.remoteStack || error.message : error)
+      this.logPlugin(plugin, 'error', `Plugin "${manifest.name}" init failed`, error instanceof PluginHookError ? error.remoteStack || error.message : error)
       await this.cleanUp(plugin)
     }
   }
@@ -567,11 +630,11 @@ class PluginManager {
       try {
         await withTimeout(this.invokeHook(plugin, 'shutdown', {}, []), this.shutdownTimeoutMs, `timed out after ${formatDuration(this.shutdownTimeoutMs)}`)
       } catch (error) {
-        Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" shutdown failed`, error instanceof PluginHookError ? error.remoteStack || error.message : error)
+        this.logPlugin(plugin, 'error', `Plugin "${plugin.manifest.name}" shutdown failed`, error instanceof PluginHookError ? error.remoteStack || error.message : error)
       }
     }
     if (plugin.status === 'running' || plugin.status === 'starting') {
-      Logger.info(`[PluginManager] Stopped plugin "${plugin.manifest.name}"`)
+      this.logPlugin(plugin, 'info', `Stopped plugin "${plugin.manifest.name}"`)
     }
     await this.cleanUp(plugin)
   }
@@ -609,6 +672,7 @@ class PluginManager {
 
   /** Stop all plugins, for server shutdown */
   shutdown() {
+    this.stopDevWatcher()
     return this.runExclusive(() => this.stopAll())
   }
 
@@ -667,7 +731,7 @@ class PluginManager {
           throw new PluginError(409, 'The plugin files changed since the page loaded. Check the plugin again before enabling it.')
         }
         updates.approvedHash = plugin.hash
-        Logger.info(`[PluginManager] Plugin "${plugin.manifest.name}" v${plugin.manifest.version} approved (files ${plugin.hash})`)
+        this.logPlugin(plugin, 'info', `Plugin "${plugin.manifest.name}" v${plugin.manifest.version} approved (files ${plugin.hash})`)
       }
       await this.saveRecord(plugin, updates)
       plugin.status = 'disabled'
@@ -744,7 +808,7 @@ class PluginManager {
 
       const instance = await Database.pluginModel.findByPk(plugin.manifest.id)
       if (deleteData) {
-        await fs.remove(this.getDataPath(plugin)).catch((error) => Logger.error(`[PluginManager] Failed to remove the data folder of plugin "${plugin.manifest.name}"`, error))
+        await fs.remove(this.getDataPath(plugin)).catch((error) => this.logPlugin(plugin, 'error', `Failed to remove the data folder of plugin "${plugin.manifest.name}"`, error))
       }
       if (instance && deleteData) {
         await instance.destroy()
@@ -752,7 +816,7 @@ class PluginManager {
         instance.set({ isEnabled: false, approvedHash: null, source: null })
         await instance.save()
       }
-      Logger.info(`[PluginManager] Uninstalled plugin "${plugin.manifest.name}"${deleteData ? ' and deleted its data' : ''}`)
+      this.logPlugin(plugin, 'info', `Uninstalled plugin "${plugin.manifest.name}"${deleteData ? ' and deleted its data' : ''}`)
       this.notifyPluginsChanged()
     })
   }
@@ -862,6 +926,23 @@ class PluginManager {
           }))
       }))
       .filter((plugin) => plugin.extensions.length || plugin.hasUserConfig || plugin.pages.length)
+  }
+
+  /**
+   * What plugins can add to clients on this server, so apps can tell which of it they can show.
+   * Apps ignore extensions with targets they do not support, and show something else, like a link
+   * to the web client, for page blocks and form fields of types they do not know.
+   *
+   * @returns {PluginClientCapabilities}
+   */
+  getCapabilities() {
+    return {
+      version: CLIENT_FORMAT_VERSION,
+      extensionTargets: [...EXTENSION_TARGETS],
+      panelTargets: [...PANEL_EXTENSION_TARGETS],
+      pageBlockTypes: [...PAGE_BLOCK_TYPES],
+      formFieldTypes: [...FORM_FIELD_TYPES]
+    }
   }
 }
 

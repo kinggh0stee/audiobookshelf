@@ -4,6 +4,7 @@ const Logger = require('../../Logger')
 const Database = require('../../Database')
 const { getUnapprovedPermissions, mergePermissions, describePermissions } = require('../../utils/pluginManifest')
 const { PluginError } = require('../../utils/pluginError')
+const { PluginDevWatcher } = require('../../utils/pluginDevWatcher')
 const { INSTALL_TEMP_PREFIX, BACKUP_TEMP_PREFIX, DOWNLOAD_TEMP_PREFIX } = require('./shared')
 
 /**
@@ -12,6 +13,70 @@ const { INSTALL_TEMP_PREFIX, BACKUP_TEMP_PREFIX, DOWNLOAD_TEMP_PREFIX } = requir
 
 /** Installing plugins, checking signatures and reloading development plugins. The methods are added to PluginManager. */
 class PluginManagerInstall {
+  /**
+   * Watch the development plugins folder and reload plugins whose files change
+   *
+   * @param {number} delayMs
+   */
+  async startDevWatcher(delayMs) {
+    const watcher = new PluginDevWatcher(this.devPluginsPath, (dirnames) => this.reloadDevPlugins(dirnames).catch((error) => Logger.error('[PluginManager] Failed to reload development plugins', error)), {
+      debounceMs: delayMs,
+      onError: (message) => Logger.warn(`[PluginManager] ${message}`)
+    })
+    this.devWatcher = watcher
+    try {
+      await watcher.start()
+      Logger.info(`[PluginManager] Watching "${this.devPluginsPath}": development plugins reload when their files change`)
+    } catch (error) {
+      Logger.warn(`[PluginManager] Failed to watch the development plugins folder "${this.devPluginsPath}": ${error.message}`)
+      this.stopDevWatcher()
+    }
+  }
+
+  stopDevWatcher() {
+    this.devWatcher?.close()
+    this.devWatcher = null
+  }
+
+  /**
+   * Reload development plugins whose files changed, start plugins in new folders and remove plugins whose folders were removed
+   *
+   * @param {string[]} dirnames names of folders in the development plugins folder
+   */
+  reloadDevPlugins(dirnames) {
+    return this.runExclusive(async () => {
+      if (!this.enabled || !this.devPluginsPath) return
+      let changed = false
+      for (const dirname of dirnames) {
+        const existing = this.plugins.find((p) => p.isDev && p.dirname === dirname) || null
+        const stat = await fs.stat(Path.join(this.devPluginsPath, dirname)).catch(() => null)
+        if (existing) await this.stop(existing)
+
+        if (!stat?.isDirectory()) {
+          if (!existing) continue
+          this.plugins = this.plugins.filter((p) => p !== existing)
+          this.logPlugin(existing, 'info', `Removed development plugin "${existing.manifest?.name || dirname}": its folder is gone`)
+          changed = true
+          continue
+        }
+
+        let plugin = null
+        if (existing) {
+          plugin = await this.rediscover(existing)
+        } else {
+          plugin = await this.discover({ basePath: this.devPluginsPath, dirname, isDev: true })
+          this.plugins.push(plugin)
+        }
+        if (this.canStart(plugin)) await this.start(plugin)
+        const name = plugin.manifest?.name || dirname
+        if (plugin.status === 'running') this.logPlugin(plugin, 'info', `${existing ? 'Reloaded' : 'Started new'} development plugin "${name}" after its files changed`)
+        else if (plugin.status === 'failed') this.logPlugin(plugin, 'warn', `Development plugin "${name}" failed after its files changed: ${plugin.error}`)
+        changed = true
+      }
+      if (changed) this.notifyPluginsChanged()
+    })
+  }
+
   /** @returns {Promise<string>} path of a new empty temporary folder in the plugins folder */
   async createTempFolder() {
     const tempPath = Path.join(this.pluginsPath, `${INSTALL_TEMP_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`)
@@ -104,7 +169,7 @@ class PluginManagerInstall {
       try {
         await fs.move(folderPath, targetPath)
       } catch (error) {
-        Logger.error(`[PluginManager] Failed to move plugin "${manifest.name}" into the plugins folder`, error)
+        this.logPlugin(manifest, 'error', `Failed to move plugin "${manifest.name}" into the plugins folder`, error)
         await restorePrevious()
         throw new PluginError(500, `Failed to move the plugin into the plugins folder: ${error.message}`)
       }
@@ -115,7 +180,7 @@ class PluginManagerInstall {
         // Installed, but not approved: the root user approves its permissions on the Plugins page
         await this.saveRecord(plugin, { isEnabled: true, source })
         plugin.status = this.getStoppedStatus(plugin)
-        Logger.info(`[PluginManager] Plugin "${manifest.name}" v${manifest.version} needs permissions that were not approved: ${describePermissions(unapprovedPermissions)}`)
+        this.logPlugin(manifest, 'info', `Plugin "${manifest.name}" v${manifest.version} needs permissions that were not approved: ${describePermissions(unapprovedPermissions)}`)
       } else if (plugin.status !== 'failed') {
         await this.saveRecord(plugin, { isEnabled: true, approvedHash: plugin.hash, source })
         plugin.status = 'disabled'
@@ -134,7 +199,7 @@ class PluginManagerInstall {
       if (backupPath) {
         await fs.remove(backupPath).catch((error) => Logger.error(`[PluginManager] Failed to remove "${backupPath}"`, error))
       }
-      Logger.info(`[PluginManager] ${existing ? 'Updated' : 'Installed'} plugin "${manifest.name}" v${manifest.version}${source ? ` from "${source.repositoryName}"` : ''}`)
+      this.logPlugin(manifest, 'info', `${existing ? 'Updated' : 'Installed'} plugin "${manifest.name}" v${manifest.version}${source ? ` from "${source.repositoryName}"` : ''}`)
       this.notifyPluginsChanged()
 
       let message = null

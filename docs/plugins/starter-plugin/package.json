@@ -1,0 +1,9 @@
+{
+  "name": "abs-starter-plugin",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "test": "node --test",
+    "typecheck": "tsc -p jsconfig.json"
+  }
+}

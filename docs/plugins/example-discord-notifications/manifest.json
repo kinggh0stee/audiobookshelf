@@ -1,0 +1,68 @@
+{
+  "$schema": "../sdk/manifest.schema.json",
+  "id": "4f000a12-b872-4c2a-84fb-9c9edc3cd7af",
+  "name": "Discord Notifications (example)",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "owner": "audiobookshelf",
+  "description": "Posts to a Discord channel when books, podcasts and podcast episodes are added, and when users who allow it finish a book or an episode. Admins can also share an item from its menu.",
+  "permissions": {
+    "network": ["discord.com", "*.discord.com", "discordapp.com"],
+    "events": ["libraryItem.added", "podcastEpisode.downloaded", "mediaProgress.finished"],
+    "libraryItems": true
+  },
+  "config": {
+    "description": "Create a webhook in Discord, in the settings of a channel under Integrations > Webhooks, and paste its URL here.",
+    "formFields": [
+      {
+        "name": "webhookUrl",
+        "type": "password",
+        "label": "Discord webhook URL",
+        "required": true,
+        "pattern": "https://((ptb|canary)\\.)?discord(app)?\\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+",
+        "description": "Kept secret: anyone with the URL can post to the channel"
+      },
+      {
+        "name": "serverUrl",
+        "type": "text",
+        "label": "Server address",
+        "placeholder": "https://abs.example.com",
+        "pattern": "https?://.+",
+        "description": "The address users open Audiobookshelf at. Messages link to the items."
+      },
+      { "type": "section", "label": "Post when" },
+      { "name": "notifyNewItems", "type": "checkbox", "label": "Books and podcasts are added", "default": true },
+      { "name": "notifyEpisodes", "type": "checkbox", "label": "Podcast episodes are downloaded", "default": true },
+      {
+        "name": "notifyFinished",
+        "type": "checkbox",
+        "label": "Users finish a book or an episode",
+        "description": "Only for users who allow it on their account page",
+        "default": false
+      },
+      {
+        "name": "libraries",
+        "type": "library",
+        "multiple": true,
+        "label": "Only for items in these libraries",
+        "description": "Leave empty for all libraries"
+      }
+    ]
+  },
+  "userConfig": {
+    "description": "Your server posts some activity to a Discord channel.",
+    "formFields": [{ "name": "shareFinished", "type": "checkbox", "label": "Post to Discord when I finish a book or an episode", "default": false }]
+  },
+  "extensions": [
+    {
+      "name": "share",
+      "target": "item.detail.actions",
+      "label": "Share on Discord",
+      "restrictToAccountTypes": ["admin", "root"],
+      "prompt": {
+        "message": "Post this item to the Discord channel?",
+        "formFields": [{ "name": "comment", "type": "textarea", "label": "Comment", "maxLength": 1000 }]
+      }
+    }
+  ]
+}

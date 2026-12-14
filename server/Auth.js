@@ -110,6 +110,7 @@ class Auth {
     // Only included when plugins are enabled (env ALLOW_PLUGINS=1)
     if (PluginManager.enabled) {
       payload.plugins = PluginManager.getPluginsForUser(user)
+      payload.pluginCapabilities = PluginManager.getCapabilities()
     }
     return payload
   }

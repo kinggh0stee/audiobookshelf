@@ -9,7 +9,6 @@ const CRASH_WINDOW_MS = 10 * 60 * 1000
 const DATA_FOLDER_NAME = '.data'
 /** Prefix of the ids of plugin metadata providers: plugin-{pluginId}-{providerName} */
 const METADATA_PROVIDER_PREFIX = 'plugin-'
-
 /** Prefix of temporary folders in the plugins folder. Folders starting with "." are not loaded as plugins. */
 const INSTALL_TEMP_PREFIX = '.install-'
 const BACKUP_TEMP_PREFIX = '.backup-'

@@ -1,5 +1,4 @@
 const cron = require('../../libs/nodeCron')
-const Logger = require('../../Logger')
 const SocketAuthority = require('../../SocketAuthority')
 const { PluginError } = require('../../utils/pluginError')
 const { isPlainObject, formatDuration } = require('./shared')
@@ -21,10 +20,10 @@ class PluginManagerJobs {
     for (const job of plugin.manifest.jobs) {
       const task = cron.schedule(job.schedule, () => {
         if (plugin.runningJobs.has(job.name)) {
-          Logger.warn(`[PluginManager] Skipped job "${job.name}" of plugin "${plugin.manifest.name}": it is still running`)
+          this.logPlugin(plugin, 'warn', `Skipped job "${job.name}" of plugin "${plugin.manifest.name}": it is still running`)
           return
         }
-        this.startJob(plugin, job.name, { trigger: 'schedule' }).catch((error) => Logger.error(`[PluginManager] Job "${job.name}" of plugin "${plugin.manifest.name}" failed`, error))
+        this.startJob(plugin, job.name, { trigger: 'schedule' }).catch((error) => this.logPlugin(plugin, 'error', `Job "${job.name}" of plugin "${plugin.manifest.name}" failed`, error))
       })
       plugin.jobTasks.push(task)
     }
@@ -58,7 +57,7 @@ class PluginManagerJobs {
     /** @type {PluginJobState} */
     const state = { startedAt: Date.now(), finishedAt: null, durationMs: null, trigger, success: null, message: null }
     plugin.runningJobs.set(job.name, state)
-    Logger.info(`[PluginManager] Running job "${job.name}" of plugin "${plugin.manifest.name}"${user ? ` for user "${user.username}"` : ''}`)
+    this.logPlugin(plugin, 'info', `Running job "${job.name}" of plugin "${plugin.manifest.name}"${user ? ` for user "${user.username}"` : ''}`)
     this.notifyJobChanged(plugin, job)
     return this.finishJob(plugin, job, state)
   }
@@ -88,7 +87,7 @@ class PluginManagerJobs {
       plugin.runningJobs.delete(job.name)
       this.notifyJobChanged(plugin, job)
     }
-    Logger.info(`[PluginManager] Job "${job.name}" of plugin "${plugin.manifest.name}" ${state.success ? 'finished' : 'failed'} after ${state.durationMs} ms${state.message ? `: ${state.message}` : ''}`)
+    this.logPlugin(plugin, state.success ? 'info' : 'warn', `Job "${job.name}" of plugin "${plugin.manifest.name}" ${state.success ? 'finished' : 'failed'} after ${state.durationMs} ms${state.message ? `: ${state.message}` : ''}`)
     return state
   }
 

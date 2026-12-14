@@ -1,0 +1,885 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Audiobookshelf plugin manifest",
+  "description": "manifest.json of an Audiobookshelf plugin. The server checks some rules that this schema cannot, like names that must be unique: it shows any errors on the Plugins page.",
+  "type": "object",
+  "required": ["id", "name", "version"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "A UUID that identifies the plugin. Generate it once and never change it."
+    },
+    "name": {
+      "type": "string",
+      "pattern": "\\S",
+      "description": "Display name"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\s*v?(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?\\s*$",
+      "description": "semver version, e.g. 1.0.0"
+    },
+    "apiVersion": {
+      "enum": [0, 1, null],
+      "description": "1 for the plugin API. Without it, the plugin gets server internals (version 0)."
+    },
+    "owner": {
+      "type": ["string", "null"],
+      "description": "Who made the plugin"
+    },
+    "description": {
+      "type": ["string", "null"]
+    },
+    "descriptionKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$",
+      "description": "Translation key, see \"localization\""
+    },
+    "repositoryUrl": {
+      "type": ["string", "null"],
+      "pattern": "^(?:[hH][tT][tT][pP][sS]?://.+)?$",
+      "description": "http(s) URL, linked from the plugin settings page"
+    },
+    "documentationUrl": {
+      "type": ["string", "null"],
+      "pattern": "^(?:[hH][tT][tT][pP][sS]?://.+)?$",
+      "description": "http(s) URL, linked from the plugin settings page"
+    },
+    "requiredServerVersion": {
+      "type": ["string", "null"],
+      "description": "semver range, e.g. \">=2.40.0\". The plugin does not start on other server versions."
+    },
+    "permissions": {
+      "$ref": "#/definitions/permissions"
+    },
+    "config": {
+      "type": ["object", "null"],
+      "description": "Settings form for admins, on the plugin settings page",
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": ["string", "null"],
+          "description": "Shown above the form"
+        },
+        "descriptionKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$",
+          "description": "Translation key, see \"localization\""
+        },
+        "formFields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/formField"
+          }
+        }
+      }
+    },
+    "userConfig": {
+      "type": ["object", "null"],
+      "description": "Settings form each user fills in for themselves, on their account page",
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": ["string", "null"],
+          "description": "Shown above the form"
+        },
+        "descriptionKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$",
+          "description": "Translation key, see \"localization\""
+        },
+        "formFields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/formFieldForUsers"
+          }
+        }
+      }
+    },
+    "extensions": {
+      "type": ["array", "null"],
+      "items": {
+        "$ref": "#/definitions/extension"
+      },
+      "description": "Actions and panels in the web client"
+    },
+    "pages": {
+      "type": ["array", "null"],
+      "items": {
+        "$ref": "#/definitions/page"
+      },
+      "description": "Pages in the web client, with content from onPage",
+      "maxItems": 20
+    },
+    "jobs": {
+      "type": ["array", "null"],
+      "items": {
+        "$ref": "#/definitions/job"
+      },
+      "description": "Scheduled jobs, run by onJob",
+      "maxItems": 20
+    },
+    "routes": {
+      "type": ["array", "null"],
+      "items": {
+        "$ref": "#/definitions/route"
+      },
+      "description": "API routes, answered by onRequest",
+      "maxItems": 50
+    },
+    "metadataProviders": {
+      "type": ["array", "null"],
+      "items": {
+        "$ref": "#/definitions/metadataProvider"
+      },
+      "description": "Metadata providers for Match and cover search, searched by onMetadataSearch",
+      "maxItems": 10
+    },
+    "localization": {
+      "type": ["object", "null"],
+      "description": "Translations by language code, e.g. { \"de\": { \"LabelName\": \"Name\" } }",
+      "propertyNames": {
+        "pattern": "^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,2}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "propertyNames": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+        },
+        "additionalProperties": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "description": "These need \"apiVersion\": 1",
+      "if": {
+        "not": {
+          "properties": {
+            "apiVersion": {
+              "const": 1
+            }
+          },
+          "required": ["apiVersion"]
+        }
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": ["permissions"]
+            },
+            {
+              "required": ["userConfig"]
+            },
+            {
+              "required": ["pages"]
+            },
+            {
+              "required": ["jobs"]
+            },
+            {
+              "required": ["routes"]
+            },
+            {
+              "required": ["metadataProviders"]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "formField": {
+      "type": "object",
+      "description": "A field of a form. See \"Form fields\" in the plugin docs.",
+      "required": ["type", "label"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "description": "Key of the value: a letter, then up to 63 letters, numbers, \"_\" and \"-\". Not for sections."
+        },
+        "type": {
+          "enum": ["text", "textarea", "password", "number", "checkbox", "select", "library", "user", "tags", "section"],
+          "description": "text, textarea, password, number, checkbox, select, library, user (only in \"config\"), tags, or section: a heading for the fields after it"
+        },
+        "label": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "labelKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$",
+          "description": "Translation key, see \"localization\""
+        },
+        "description": {
+          "type": ["string", "null"],
+          "description": "Help text shown under the field"
+        },
+        "descriptionKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$",
+          "description": "Translation key, see \"localization\""
+        },
+        "placeholder": {
+          "type": ["string", "null"]
+        },
+        "placeholderKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$",
+          "description": "Translation key, see \"localization\""
+        },
+        "required": {
+          "type": "boolean",
+          "description": "A required checkbox must be checked, and a required list must have a value"
+        },
+        "default": {
+          "description": "Must be a valid value for the field. A list for fields with \"multiple\" and for tags. Not allowed for library and user fields."
+        },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "description": "select only: { \"value\", \"label\" } objects, or strings used as value and label",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "required": ["value", "label"],
+                "additionalProperties": false,
+                "properties": {
+                  "value": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "labelKey": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$",
+                    "description": "Translation key, see \"localization\""
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "multiple": {
+          "type": "boolean",
+          "description": "select, library and user only: pick several values. The value is a list."
+        },
+        "maxItems": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "Lists only: most values in the list. Defaults to 100."
+        },
+        "maxLength": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "description": "text, textarea and password only. Defaults to 10000."
+        },
+        "minLength": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "text, textarea and password only"
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "description": "text, textarea and password only: a JavaScript regular expression (with the \"u\" flag) that the whole value must match"
+        },
+        "min": {
+          "type": "number",
+          "description": "number only"
+        },
+        "max": {
+          "type": "number",
+          "description": "number only"
+        },
+        "showIf": {
+          "type": ["object", "null"],
+          "description": "Show the field only when an earlier field in the same form has one of the values",
+          "required": ["field", "equals"],
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+              "description": "Name of an earlier field in the same form that is not a password"
+            },
+            "equals": {
+              "anyOf": [
+                {
+                  "type": ["string", "number", "boolean"]
+                },
+                {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": ["string", "number", "boolean"]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": ["section"]
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": ["name"]
+                },
+                {
+                  "required": ["placeholder"]
+                },
+                {
+                  "required": ["placeholderKey"]
+                },
+                {
+                  "required": ["required"]
+                },
+                {
+                  "required": ["default"]
+                },
+                {
+                  "required": ["options"]
+                },
+                {
+                  "required": ["multiple"]
+                },
+                {
+                  "required": ["maxItems"]
+                },
+                {
+                  "required": ["maxLength"]
+                },
+                {
+                  "required": ["minLength"]
+                },
+                {
+                  "required": ["pattern"]
+                },
+                {
+                  "required": ["min"]
+                },
+                {
+                  "required": ["max"]
+                }
+              ]
+            }
+          },
+          "else": {
+            "required": ["name"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": ["select"]
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "required": ["options"]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": ["options"]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": ["text", "textarea", "password"]
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": ["string", "null"]
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": ["maxLength"]
+                },
+                {
+                  "required": ["minLength"]
+                },
+                {
+                  "required": ["pattern"]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": ["number"]
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": ["number", "null"]
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": ["min"]
+                },
+                {
+                  "required": ["max"]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": ["checkbox"]
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": ["boolean", "null"]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": ["select"]
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "anyOf": [
+                  {
+                    "type": ["string", "null"]
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": ["tags"]
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": ["library", "user"]
+              }
+            },
+            "required": ["type"]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": ["default"]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": ["select", "library", "user"]
+              }
+            },
+            "required": ["type"]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": ["multiple"]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "properties": {
+                  "type": {
+                    "enum": ["tags"]
+                  }
+                },
+                "required": ["type"]
+              },
+              {
+                "properties": {
+                  "multiple": {
+                    "const": true
+                  }
+                },
+                "required": ["multiple"]
+              }
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": ["maxItems"]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "formFieldForUsers": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/formField"
+        },
+        {
+          "not": {
+            "properties": {
+              "type": {
+                "enum": ["user"]
+              }
+            },
+            "required": ["type"]
+          }
+        }
+      ]
+    },
+    "prompt": {
+      "type": ["object", "null"],
+      "description": "Show a modal before the action runs, with a message to confirm and/or fields to fill in",
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": ["message"]
+        },
+        {
+          "required": ["formFields"]
+        }
+      ],
+      "properties": {
+        "message": {
+          "type": ["string", "null"]
+        },
+        "messageKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$",
+          "description": "Translation key, see \"localization\""
+        },
+        "formFields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/formFieldForUsers"
+          }
+        }
+      }
+    },
+    "extension": {
+      "type": "object",
+      "required": ["name", "target", "label"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "description": "Passed to onAction as actionName, or to onPanel. Unique within the plugin."
+        },
+        "target": {
+          "enum": ["item.detail.actions", "item.card.actions", "item.detail.panel", "episode.actions", "library.toolbar.actions", "series.actions", "author.actions"],
+          "description": "Where the extension is shown"
+        },
+        "label": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "Text in the UI"
+        },
+        "labelKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$",
+          "description": "Translation key, see \"localization\""
+        },
+        "prompt": {
+          "$ref": "#/definitions/prompt"
+        },
+        "restrictToAccountTypes": {
+          "type": ["array", "null"],
+          "minItems": 1,
+          "items": {
+            "enum": ["root", "admin", "user", "guest"]
+          },
+          "description": "Only these account types see and can run the action. \"admin\" does not include \"root\": list both."
+        }
+      },
+      "if": {
+        "properties": {
+          "target": {
+            "const": "item.detail.panel"
+          }
+        },
+        "required": ["target"]
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": ["prompt"]
+            }
+          ]
+        }
+      }
+    },
+    "page": {
+      "type": "object",
+      "required": ["name", "label"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "description": "Passed to onPage as pageName"
+        },
+        "label": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "Shown in the menu and as the default title"
+        },
+        "labelKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$",
+          "description": "Translation key, see \"localization\""
+        },
+        "icon": {
+          "type": ["string", "null"],
+          "pattern": "^[a-z0-9_]{1,50}$",
+          "description": "A Material Symbols icon name, like \"bar_chart\""
+        },
+        "access": {
+          "enum": ["user", "admin", "root"],
+          "description": "user (every user), admin (admins and the root user) or root. Defaults to admin."
+        }
+      }
+    },
+    "job": {
+      "type": "object",
+      "required": ["name", "label", "schedule"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "description": "Passed to onJob as jobName"
+        },
+        "label": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "labelKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$",
+          "description": "Translation key, see \"localization\""
+        },
+        "description": {
+          "type": ["string", "null"],
+          "description": "Shown on the plugin settings page"
+        },
+        "descriptionKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$",
+          "description": "Translation key, see \"localization\""
+        },
+        "schedule": {
+          "type": "string",
+          "pattern": "^\\s*\\S+(?:\\s+\\S+){4}\\s*$",
+          "description": "Cron expression with 5 fields (minute hour day month weekday), in the server's time zone, e.g. \"0 3 * * *\""
+        }
+      }
+    },
+    "route": {
+      "type": "object",
+      "required": ["method", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "get", "post", "put", "patch", "delete"]
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^(?:/(?:[A-Za-z0-9_.~-]+|:[A-Za-z][A-Za-z0-9_]{0,63}))+$|^/$",
+          "description": "Under /api/plugins/{plugin id}/routes. \"/\", or segments that each start with \"/\": letters, numbers, \"-\", \"_\", \".\" and \"~\", or a \":name\" parameter."
+        },
+        "access": {
+          "enum": ["user", "admin", "root"],
+          "description": "user (every signed-in user), admin (admins and the root user) or root. Defaults to admin."
+        }
+      }
+    },
+    "metadataProvider": {
+      "type": "object",
+      "required": ["name", "label"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "description": "Passed to onMetadataSearch as providerName"
+        },
+        "label": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "Shown in Match, cover search and the library settings"
+        },
+        "mediaType": {
+          "enum": ["book"]
+        }
+      }
+    },
+    "permissions": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "What the plugin needs. Shown to the root user before the plugin is approved.",
+      "properties": {
+        "network": {
+          "type": "array",
+          "maxItems": 50,
+          "description": "Hosts the plugin can connect to",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300,
+                "pattern": "^\\s*(?:\\*|(?:\\*\\.)?[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\\.?|\\[[0-9a-fA-F:.]+\\])(?::\\d{1,5})?\\s*$",
+                "description": "A host name or IP address with an optional port, like \"api.example.com\", \"*.example.com\", \"localhost:8080\" or \"[::1]:8080\", or \"*\" for any host"
+              },
+              {
+                "type": "object",
+                "required": ["configField"],
+                "additionalProperties": false,
+                "properties": {
+                  "configField": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+                    "description": "Name of a text or password field in \"config\" that holds a URL"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "enum": ["libraryItem.added", "libraryItem.updated", "libraryItem.removed", "podcastEpisode.downloaded", "library.scanFinished", "mediaProgress.updated", "mediaProgress.finished", "playbackSession.started", "playbackSession.closed", "user.login"]
+          },
+          "description": "Server events the plugin can handle with context.events.on"
+        },
+        "libraryItems": {
+          "type": "boolean",
+          "description": "Read any library item with context.libraryItems.get"
+        },
+        "users": {
+          "type": "boolean",
+          "description": "Look up any user with context.users.get"
+        },
+        "fullAccess": {
+          "type": "boolean",
+          "description": "Run inside the server process with context.internals and full access to the server"
+        }
+      }
+    }
+  }
+}

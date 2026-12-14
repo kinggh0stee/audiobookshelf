@@ -74,7 +74,7 @@ class PluginManagerRoutes {
     }
     const response = normalizeRouteResponse(result.value)
     if (response.error) {
-      Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" returned an invalid response for ${route.method} ${route.path}: ${response.error}`)
+      this.logPlugin(plugin, 'error', `Plugin "${plugin.manifest.name}" returned an invalid response for ${route.method} ${route.path}: ${response.error}`)
       return { status: 500, error: 'Plugin route returned an invalid response' }
     }
     return { status: response.status, json: response.json }
@@ -139,7 +139,7 @@ class PluginManagerRoutes {
     const result = await this.runHook(plugin, 'onMetadataSearch', {}, [provider.name, searchQuery], { timeoutMs })
     if (!result.ok) return []
     const { matches, error } = normalizeMetadataMatches(result.value)
-    if (error) Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" metadata provider "${provider.name}": ${error}`)
+    if (error) this.logPlugin(plugin, 'error', `Plugin "${plugin.manifest.name}" metadata provider "${provider.name}": ${error}`)
     return matches
   }
 }

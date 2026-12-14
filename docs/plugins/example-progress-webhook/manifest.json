@@ -1,0 +1,47 @@
+{
+  "$schema": "../sdk/manifest.schema.json",
+  "id": "7882ff80-0642-4dfb-8f78-8f69ac2a7dd6",
+  "name": "Progress Webhook (example)",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "owner": "audiobookshelf",
+  "description": "Sends the listening progress of users who turn it on to a web service, for example to keep another app in sync. Updates that fail are sent again later.",
+  "permissions": {
+    "network": [{ "configField": "endpointUrl" }],
+    "events": ["mediaProgress.updated", "mediaProgress.finished"],
+    "libraryItems": true
+  },
+  "config": {
+    "description": "Each update is a POST request with JSON: the event, the user, the book or episode, and the progress.",
+    "formFields": [
+      { "name": "endpointUrl", "type": "text", "label": "Send updates to", "placeholder": "https://sync.example.com/audiobookshelf", "pattern": "https?://.+", "required": true },
+      { "name": "token", "type": "password", "label": "Token", "description": "Sent in the Authorization header as a bearer token. Leave empty if the service needs none." },
+      {
+        "name": "minIntervalMinutes",
+        "type": "number",
+        "label": "Minutes between updates",
+        "description": "Progress is saved often while users listen. Send at most one update per book or episode in this time. Finished books and episodes are always sent.",
+        "min": 1,
+        "max": 1440,
+        "default": 5,
+        "required": true
+      }
+    ]
+  },
+  "userConfig": {
+    "description": "Your server can send your listening progress to another service.",
+    "formFields": [
+      { "name": "syncProgress", "type": "checkbox", "label": "Send my listening progress", "default": false },
+      {
+        "name": "externalId",
+        "type": "text",
+        "label": "My name at the other service",
+        "description": "Sent with each update, so the service knows who you are",
+        "maxLength": 200,
+        "showIf": { "field": "syncProgress", "equals": true }
+      }
+    ]
+  },
+  "pages": [{ "name": "status", "label": "Progress sync", "icon": "sync", "access": "user" }],
+  "jobs": [{ "name": "retry", "label": "Send failed updates again", "schedule": "*/15 * * * *" }]
+}
