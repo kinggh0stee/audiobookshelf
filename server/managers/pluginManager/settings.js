@@ -37,13 +37,15 @@ class PluginManagerSettings {
     }
 
     let hookResult = { success: true, message: null }
-    if (plugin.status === 'running' && typeof plugin.module.onConfigSave === 'function') {
+    if (plugin.status === 'running' && plugin.hooks.has('onConfigSave')) {
       hookResult = await this.callHook(plugin, 'onConfigSave', {}, [values])
       if (!hookResult.success) return hookResult
     }
 
     plugin.instance.config = { ...currentConfig, ...values }
     await plugin.instance.save()
+    // The plugin API in the plugin's process has a copy of the config
+    if (plugin.process) plugin.process.send({ type: 'config', config: plugin.instance.config, allowedHosts: this.getAllowedHosts(plugin) })
     Logger.info(`[PluginManager] Saved config for plugin "${plugin.manifest.name}"`)
     return hookResult
   }
@@ -148,7 +150,7 @@ class PluginManagerSettings {
     }
 
     let hookResult = { success: true, message: null }
-    if (typeof plugin.module?.onUserConfigSave === 'function') {
+    if (plugin.status === 'running' && plugin.hooks.has('onUserConfigSave')) {
       const contextProps = { ...(await this.getUserContext(plugin, user)), userConfig: this.getUserConfig(plugin, userData) }
       hookResult = await this.callHook(plugin, 'onUserConfigSave', contextProps, [structuredClone(values)])
       if (!hookResult.success) return hookResult

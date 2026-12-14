@@ -1,8 +1,9 @@
 const Logger = require('../../Logger')
-const { validateFormValues, PANEL_EXTENSION_TARGETS } = require('../../utils/pluginManifest')
-const { createUserStorageApi, toPlainUser } = require('../../utils/pluginApi')
+const { validateFormValues, PANEL_EXTENSION_TARGETS, LANGUAGE_CODE_REGEX } = require('../../utils/pluginManifest')
+const { toPlainUser } = require('../../utils/pluginApi')
+const { PluginProcessError, PluginHookError } = require('../../utils/pluginProcess')
 const { getExtensionEntity } = require('../../utils/pluginEntities')
-const { normalizePanel } = require('../../utils/pluginResults')
+const { normalizePanel, normalizePage, findPageAction } = require('../../utils/pluginResults')
 const { isPlainObject, TimeoutError, PluginStoppedError, formatDuration, withTimeout } = require('./shared')
 
 /**
@@ -42,29 +43,47 @@ class PluginManagerHooks {
   }
 
   /**
+   * Start a hook in the plugin's process or in the server
+   *
+   * @param {PluginEntry} plugin
+   * @param {string} hookName
+   * @param {Object} contextProps hook specific properties of the context. Plain JSON for plugins with "apiVersion": 1.
+   * @param {any[]} args arguments after the context
+   * @param {AbortSignal} [signal] becomes context.signal
+   * @returns {Promise<*>} what the hook returns
+   */
+  invokeHook(plugin, hookName, contextProps, args, signal) {
+    if (plugin.process) {
+      return plugin.process.callHook(hookName, contextProps, args, signal)
+    }
+    const pluginModule = plugin.module
+    const props = signal ? { ...contextProps, signal } : contextProps
+    return Promise.resolve().then(() => pluginModule[hookName](this.getContext(plugin, props), ...args))
+  }
+
+  /**
    * Call a plugin hook with a timeout, isolating errors thrown by the plugin.
    * The hook's context has `signal`, an AbortSignal that aborts when the hook times out or the plugin stops.
    *
    * @param {PluginEntry} plugin
    * @param {string} hookName
-   * @param {Object} contextProps hook specific properties of the context
+   * @param {Object} contextProps hook specific properties of the context. Plain JSON for plugins with "apiVersion": 1.
    * @param {any[]} args arguments after the context
    * @param {Object} [options]
    * @param {number} [options.timeoutMs]
    * @returns {Promise<{ ok: true, value: * } | { ok: false, timedOut: boolean }>}
    */
   async runHook(plugin, hookName, contextProps, args, { timeoutMs = this.hookTimeoutMs } = {}) {
-    if (!plugin.module || typeof plugin.module[hookName] !== 'function') {
+    if ((!plugin.module && !plugin.process) || !plugin.hooks.has(hookName)) {
       Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" cannot run ${hookName}: the plugin is not running or has no ${hookName} hook`)
       return { ok: false, timedOut: false }
     }
-    const pluginModule = plugin.module
     const controller = new AbortController()
     plugin.hookControllers.add(controller)
     // Stop waiting for the hook when the plugin stops
     const stopped = new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(new PluginStoppedError(`stopped while ${hookName} was running`)), { once: true }))
     try {
-      const hookPromise = Promise.resolve().then(() => pluginModule[hookName](this.getContext(plugin, { ...contextProps, signal: controller.signal }), ...args))
+      const hookPromise = this.invokeHook(plugin, hookName, contextProps, args, controller.signal)
       const value = await withTimeout(Promise.race([hookPromise, stopped]), timeoutMs, `${hookName} timed out after ${formatDuration(timeoutMs)}`)
       return { ok: true, value }
     } catch (error) {
@@ -77,7 +96,11 @@ class PluginManagerHooks {
         Logger.warn(`[PluginManager] Plugin "${plugin.manifest.name}" ${error.message}`)
         return { ok: false, timedOut: false }
       }
-      Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" ${hookName} threw an error`, error)
+      if (error instanceof PluginProcessError) {
+        Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" ${hookName} failed: ${error.message}`)
+        return { ok: false, timedOut: false }
+      }
+      Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" ${hookName} threw an error`, error instanceof PluginHookError ? error.remoteStack || error.message : error)
       return { ok: false, timedOut: false }
     } finally {
       plugin.hookControllers.delete(controller)
@@ -137,7 +160,8 @@ class PluginManagerHooks {
     return {
       user: toPlainUser(user),
       userConfig: this.getUserConfig(plugin, userData),
-      userStorage: createUserStorageApi(this, plugin, user.id, userData)
+      // Becomes context.userStorage, the storage API (see getContext)
+      userStorage: { userId: user.id, storage: isPlainObject(userData?.storage) ? structuredClone(userData.storage) : {} }
     }
   }
 
@@ -194,6 +218,79 @@ class PluginManagerHooks {
       return { status: 500, error: 'Plugin returned an invalid panel' }
     }
     return { panel }
+  }
+
+  /**
+   * @param {import('../../models/User')} user
+   * @param {import('../../utils/pluginManifest').PluginPage} page
+   * @returns {boolean}
+   */
+  checkUserCanUsePage(user, page) {
+    if (page.access === 'root') return user.isRoot
+    if (page.access === 'admin') return user.isAdminOrUp
+    return true
+  }
+
+  /**
+   * Content of a plugin page from the plugin's onPage hook, for a user
+   *
+   * @param {PluginEntry} plugin
+   * @param {import('../../utils/pluginManifest').PluginPage} page
+   * @param {import('../../models/User')} user
+   * @param {Object} [options]
+   * @param {*} [options.language] language code of the web app, passed on to the plugin when valid
+   * @returns {Promise<{ content: import('../../utils/pluginResults').PluginPageContent } | { error: string, status: number }>}
+   */
+  async getPageContent(plugin, page, user, { language = null } = {}) {
+    const request = { language: typeof language === 'string' && LANGUAGE_CODE_REGEX.test(language.toLowerCase()) ? language.toLowerCase() : null }
+    const result = await this.runHook(plugin, 'onPage', await this.getUserContext(plugin, user), [page.name, request])
+    if (!result.ok) {
+      return result.timedOut ? { status: 504, error: 'The plugin took too long to respond' } : { status: 500, error: 'Plugin page failed' }
+    }
+    const { page: content, error } = normalizePage(result.value)
+    if (error) {
+      Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" returned an invalid page for "${page.name}": ${error}`)
+      return { status: 500, error: 'Plugin returned an invalid page' }
+    }
+    return { content }
+  }
+
+  /**
+   * Run an action on a plugin page: submit a form, click a button or a row action.
+   * The page is rendered again for the user to check that the action is on it, and form values
+   * are checked against the form's fields, so users can only run the actions the plugin shows them.
+   *
+   * @param {PluginEntry} plugin
+   * @param {import('../../utils/pluginManifest').PluginPage} page
+   * @param {import('../../models/User')} user
+   * @param {{ action: *, rowId?: *, values?: *, language?: * }} input
+   * @returns {Promise<(PluginHookResult & { errors?: string[] }) | { error: string, status: number }>}
+   */
+  async runPageAction(plugin, page, user, { action, rowId = null, values = null, language = null }) {
+    if (typeof action !== 'string') return { status: 400, error: 'action is required' }
+    const rendered = await this.getPageContent(plugin, page, user, { language })
+    if (rendered.error) return rendered
+    const found = findPageAction(rendered.content, action, typeof rowId === 'string' ? rowId : null)
+    if (!found) return { status: 404, error: 'This action is not on the page. Load the page again.' }
+    if (!plugin.hooks.has('onPageAction')) {
+      Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" page "${page.name}" has actions but the plugin has no onPageAction hook`)
+      return { status: 500, error: 'Plugin page action failed' }
+    }
+
+    let data = {}
+    if (found.type === 'form') {
+      const { formFields } = found.form
+      const validated = validateFormValues(formFields, values)
+      if (!validated.errors.length) validated.errors.push(...(await this.checkFormEntityValues(formFields, validated.values, validated.hiddenFields, user)))
+      if (validated.errors.length) return { success: false, message: null, errors: validated.errors }
+      data = validated.values
+    } else if (found.type === 'button') {
+      data = found.button.data ? structuredClone(found.button.data) : {}
+    } else {
+      data = { rowId: found.rowId }
+    }
+    Logger.info(`[PluginManager] User "${user.username}" running action "${action}" on page "${page.name}" of plugin "${plugin.manifest.name}"`)
+    return this.callHook(plugin, 'onPageAction', await this.getUserContext(plugin, user), [page.name, action, data])
   }
 }
 

@@ -1,12 +1,18 @@
 {
   "id": "4f0e7e0c-5b52-4c38-9a5f-2b8a1f0d6c11",
   "name": "Example Plugin",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "apiVersion": 1,
   "owner": "audiobookshelf",
   "description": "Lets users report problems with items and episodes, shows the reports to admins, and can send reports and finished items to a webhook. A starting point for writing your own plugin.",
   "descriptionKey": "PluginDescription",
   "requiredServerVersion": ">=2.38.0",
+  "permissions": {
+    "network": [{ "configField": "webhookUrl" }],
+    "events": ["mediaProgress.finished"],
+    "libraryItems": true,
+    "users": true
+  },
   "config": {
     "description": "Reports are kept in the plugin's storage and in the server log. Set a webhook URL to also send them, as JSON, to another service.",
     "descriptionKey": "ConfigDescription",
@@ -176,6 +182,7 @@
     { "method": "GET", "path": "/reports", "access": "admin" },
     { "method": "DELETE", "path": "/reports/:libraryItemId", "access": "admin" }
   ],
+  "pages": [{ "name": "reports", "label": "Issue reports", "labelKey": "PanelReports", "icon": "report", "access": "admin" }],
   "localization": {
     "de": {
       "PluginDescription": "Benutzer können Probleme mit Titeln und Episoden melden. Admins sehen die Meldungen, und das Plugin kann Meldungen und beendete Titel an einen Webhook senden.",

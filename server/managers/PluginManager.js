@@ -10,7 +10,8 @@ const { isSameOrSubPath } = require('../utils/fileUtils')
 const { validatePluginManifest, getDefaultFormValues, redactSecrets } = require('../utils/pluginManifest')
 const { hashPluginFolder, clearRequireCache } = require('../utils/pluginFiles')
 const { PluginError } = require('../utils/pluginError')
-const { INSTALL_TEMP_PREFIX, BACKUP_TEMP_PREFIX, DOWNLOAD_TEMP_PREFIX, isPlainObject, formatDuration, withTimeout } = require('./pluginManager/shared')
+const { PluginHookError } = require('../utils/pluginProcess')
+const { OPTIONAL_HOOKS, HOOK_NAMES, INSTALL_TEMP_PREFIX, BACKUP_TEMP_PREFIX, DOWNLOAD_TEMP_PREFIX, isPlainObject, realpathOrResolve, formatDuration, withTimeout } = require('./pluginManager/shared')
 
 /** A plugin init that takes longer than this is marked as failed so the server can start */
 const DEFAULT_INIT_TIMEOUT_MS = 30000
@@ -21,8 +22,14 @@ const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10000
 /** A scheduled job that takes longer than this is recorded as failed */
 const DEFAULT_JOB_TIMEOUT_MS = 60 * 60 * 1000
 
-/** Hooks a plugin can export, other than init */
-const OPTIONAL_HOOKS = ['shutdown', 'onAction', 'onConfigSave', 'onPanel', 'onJob', 'onRequest', 'onMetadataSearch', 'onUserConfigSave']
+/** How often a plugin process is pinged */
+const DEFAULT_PING_INTERVAL_MS = 10000
+/** A plugin process that has not answered a ping for this long is restarted */
+const DEFAULT_UNRESPONSIVE_TIMEOUT_MS = 60000
+/** Wait before each restart of a plugin process that crashed. It is not restarted after more crashes in CRASH_WINDOW_MS. */
+const DEFAULT_RESTART_DELAYS_MS = [1000, 5000, 15000, 30000, 60000]
+/** Heap size limit of each plugin process, env PLUGIN_MEMORY_LIMIT_MB */
+const DEFAULT_PROCESS_MEMORY_MB = 512
 /**
  * @typedef {import('../utils/pluginManifest').PluginManifest} PluginManifest
  * @typedef {import('../utils/pluginManifest').PluginExtension} PluginExtension
@@ -41,6 +48,8 @@ const OPTIONAL_HOOKS = ['shutdown', 'onAction', 'onConfigSave', 'onPanel', 'onJo
  * @property {(context: PluginContext, request: PluginRouteRequest) => Promise<{ status?: number, body?: * }|void>|{ status?: number, body?: * }|void} [onRequest] Handles an API route of the plugin
  * @property {(context: PluginContext, providerName: string, query: { title: string, author: string|null, isbn: string|null, asin: string|null, mediaType: 'book' }) => Promise<Object[]>|Object[]} [onMetadataSearch]
  * @property {(context: PluginContext, config: Object<string, *>) => Promise<PluginHookReturn|void>|PluginHookReturn|void} [onUserConfigSave] Called before a user's settings for the plugin are saved
+ * @property {(context: PluginContext, pageName: string, request: { language: string|null }) => Promise<Object>|Object} [onPage] Content of a page of the plugin
+ * @property {(context: PluginContext, pageName: string, actionName: string, data: Object<string, *>) => Promise<PluginHookReturn|void>|PluginHookReturn|void} [onPageAction] Runs an action on a page: a form, a button or a row action
  *
  * @typedef PluginRouteRequest
  * @property {string} method
@@ -75,14 +84,16 @@ const OPTIONAL_HOOKS = ['shutdown', 'onAction', 'onConfigSave', 'onPanel', 'onJo
  *
  * @typedef {PluginContext & Object} PluginActionContext
  *
- * @typedef {'running'|'starting'|'disabled'|'awaitingApproval'|'failed'} PluginStatus
+ * @typedef {'running'|'starting'|'restarting'|'disabled'|'awaitingApproval'|'failed'} PluginStatus
  *
  * @typedef PluginEntry
  * @property {string} dirname Folder name in the plugins directory
  * @property {string} path Absolute path to the plugin folder
  * @property {boolean} isDev In the development plugins folder (DEV_PLUGINS_PATH): runs without approval
  * @property {PluginManifest|null} manifest
- * @property {PluginModule|null} module Set while the plugin is starting or running
+ * @property {PluginModule|null} module Set while a plugin that runs inside the server is starting or running
+ * @property {PluginProcess|null} process Set while a plugin that runs in its own process is starting or running
+ * @property {Set<string>} hooks names of the hooks index.js exports, while the plugin is starting or running
  * @property {import('../models/Plugin')|null} instance The plugin's db record
  * @property {string|null} hash Hash of the plugin files, compared with the approved hash
  * @property {PluginStatus} status
@@ -92,6 +103,8 @@ const OPTIONAL_HOOKS = ['shutdown', 'onAction', 'onConfigSave', 'onPanel', 'onJo
  * @property {import('../libs/nodeCron/scheduled-task')[]} jobTasks Scheduled tasks of the plugin's jobs, while it runs
  * @property {Map<string, PluginJobState>} runningJobs Jobs that are running, by name
  * @property {Set<AbortController>} hookControllers Abort the signals of hooks that are running when the plugin stops
+ * @property {number[]} crashTimes when the plugin process crashed, in the last CRASH_WINDOW_MS
+ * @property {NodeJS.Timeout|null} restartTimer restarts the plugin after its process crashed
  *
  * @typedef PluginHookResult
  * @property {boolean} success
@@ -99,12 +112,6 @@ const OPTIONAL_HOOKS = ['shutdown', 'onAction', 'onConfigSave', 'onPanel', 'onJo
  * @property {boolean} [threw] True if the plugin hook threw or timed out
  * @property {boolean} [timedOut]
  */
-
-/**
- * @param {string} path
- * @returns {Promise<string>} the real path, or the resolved path when it does not exist
- */
-const realpathOrResolve = (path) => fs.realpath(path).catch(() => Path.resolve(path))
 
 class PluginManager {
   constructor() {
@@ -124,6 +131,12 @@ class PluginManager {
     this.hookTimeoutMs = DEFAULT_HOOK_TIMEOUT_MS
     this.shutdownTimeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS
     this.jobTimeoutMs = DEFAULT_JOB_TIMEOUT_MS
+    this.pingIntervalMs = DEFAULT_PING_INTERVAL_MS
+    this.unresponsiveTimeoutMs = DEFAULT_UNRESPONSIVE_TIMEOUT_MS
+    this.restartDelaysMs = DEFAULT_RESTART_DELAYS_MS
+    this.processMemoryMb = DEFAULT_PROCESS_MEMORY_MB
+    /** Node's permission model limits what plugin processes can read and write */
+    this.hasPermissionModel = false
     /** Starting, stopping, installing and removing plugins happen one at a time */
     this.lifecycleQueue = Promise.resolve()
     /** @type {Map<string, Promise<void>>} Writes to each plugin storage and each user's plugin data happen one at a time */
@@ -191,8 +204,25 @@ class PluginManager {
    * @param {number} [options.hookTimeoutMs] How long hooks run for a request can take
    * @param {number} [options.shutdownTimeoutMs] How long each plugin shutdown can take
    * @param {number} [options.jobTimeoutMs] How long each scheduled job run can take
+   * @param {number} [options.pingIntervalMs] How often plugin processes are pinged
+   * @param {number} [options.unresponsiveTimeoutMs] A plugin process that does not answer pings for this long is restarted
+   * @param {number[]} [options.restartDelaysMs] Wait before each restart of a plugin process that crashed
+   * @param {number} [options.processMemoryMb] Heap size limit of each plugin process. Defaults to env PLUGIN_MEMORY_LIMIT_MB or 512.
    */
-  init({ podcastManager = null, pluginsPath = null, devPluginsPath, enabled = process.env.ALLOW_PLUGINS === '1', initTimeoutMs = DEFAULT_INIT_TIMEOUT_MS, hookTimeoutMs = DEFAULT_HOOK_TIMEOUT_MS, shutdownTimeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS, jobTimeoutMs = DEFAULT_JOB_TIMEOUT_MS } = {}) {
+  init({
+    podcastManager = null,
+    pluginsPath = null,
+    devPluginsPath,
+    enabled = process.env.ALLOW_PLUGINS === '1',
+    initTimeoutMs = DEFAULT_INIT_TIMEOUT_MS,
+    hookTimeoutMs = DEFAULT_HOOK_TIMEOUT_MS,
+    shutdownTimeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS,
+    jobTimeoutMs = DEFAULT_JOB_TIMEOUT_MS,
+    pingIntervalMs = DEFAULT_PING_INTERVAL_MS,
+    unresponsiveTimeoutMs = DEFAULT_UNRESPONSIVE_TIMEOUT_MS,
+    restartDelaysMs = DEFAULT_RESTART_DELAYS_MS,
+    processMemoryMb = Number(process.env.PLUGIN_MEMORY_LIMIT_MB) || DEFAULT_PROCESS_MEMORY_MB
+  } = {}) {
     return this.runExclusive(async () => {
       await this.stopAll()
       this.enabled = !!enabled
@@ -202,6 +232,11 @@ class PluginManager {
       this.hookTimeoutMs = hookTimeoutMs
       this.shutdownTimeoutMs = shutdownTimeoutMs
       this.jobTimeoutMs = jobTimeoutMs
+      this.pingIntervalMs = pingIntervalMs
+      this.unresponsiveTimeoutMs = unresponsiveTimeoutMs
+      this.restartDelaysMs = restartDelaysMs
+      this.processMemoryMb = processMemoryMb
+      this.hasPermissionModel = !!this.getPermissionFlag()
       if (!this.enabled) {
         Logger.debug('[PluginManager] Plugins are not enabled (set ALLOW_PLUGINS=1 to enable)')
         return
@@ -212,6 +247,9 @@ class PluginManager {
       const devPath = devPluginsPath === undefined ? this.getDevPluginsPath() : devPluginsPath
       this.devPluginsPath = devPath ? Path.resolve(devPath) : null
       Logger.info(`[PluginManager] Plugins are enabled. Loading plugins from "${this.pluginsPath}"${this.devPluginsPath ? ` and development plugins from "${this.devPluginsPath}"` : ''}`)
+      if (!this.hasPermissionModel) {
+        Logger.warn('[PluginManager] Node.js permission model is not available: plugins that run in their own process can read and write the same files as the server')
+      }
 
       try {
         await fs.ensureDir(this.pluginsPath)
@@ -364,10 +402,10 @@ class PluginManager {
   /**
    * Read a plugin folder: its manifest, the hash of its files and its db record. Does not run any plugin code.
    *
-   * @param {{ basePath: string, dirname: string, isDev: boolean }} folder
+   * @param {{ basePath: string, dirname: string, isDev: boolean, replacing?: PluginEntry }} folder replacing: the entry this one will replace
    * @returns {Promise<PluginEntry>} with status "failed", "awaitingApproval" or "disabled"
    */
-  async discover({ basePath, dirname, isDev }) {
+  async discover({ basePath, dirname, isDev, replacing = null }) {
     /** @type {PluginEntry} */
     const plugin = {
       dirname,
@@ -383,14 +421,18 @@ class PluginManager {
       runId: 0,
       jobTasks: [],
       runningJobs: new Map(),
-      hookControllers: new Set()
+      hookControllers: new Set(),
+      process: null,
+      hooks: new Set(),
+      crashTimes: [],
+      restartTimer: null
     }
 
     try {
       plugin.manifest = await this.readManifest(plugin.path)
       if (!(await fs.pathExists(Path.join(plugin.path, 'index.js')))) throw new Error('index.js not found')
 
-      const duplicate = this.plugins.find((p) => p !== plugin && p.manifest?.id === plugin.manifest.id)
+      const duplicate = this.plugins.find((p) => p !== plugin && p !== replacing && p.manifest?.id === plugin.manifest.id)
       if (duplicate) {
         throw new Error(`A plugin with id "${plugin.manifest.id}" is already in "${duplicate.path}"`)
       }
@@ -478,21 +520,18 @@ class PluginManager {
     plugin.runId++
     try {
       await this.saveRecord(plugin, plugin.isDev && !plugin.instance ? { isEnabled: true } : {})
-
-      clearRequireCache(await this.getFolderPaths(plugin))
-      /** @type {PluginModule} */
-      const pluginModule = require(Path.join(plugin.path, 'index.js'))
-      if (typeof pluginModule?.init !== 'function') {
+      const exportTypes = this.runsInOwnProcess(plugin) ? await this.loadInOwnProcess(plugin) : await this.loadInServer(plugin)
+      if (exportTypes.init !== 'function') {
         throw new Error('index.js must export an "init" function')
       }
       for (const hook of OPTIONAL_HOOKS) {
-        if (pluginModule[hook] !== undefined && typeof pluginModule[hook] !== 'function') {
+        if (exportTypes[hook] !== 'undefined' && exportTypes[hook] !== 'function') {
           throw new Error(`"${hook}" exported by index.js must be a function`)
         }
       }
-      const missingHook = this.getMissingHook(manifest, pluginModule)
+      plugin.hooks = new Set(HOOK_NAMES.filter((hook) => exportTypes[hook] === 'function'))
+      const missingHook = this.getMissingHook(manifest, plugin.hooks)
       if (missingHook) throw new Error(missingHook)
-      plugin.module = pluginModule
     } catch (error) {
       plugin.status = 'failed'
       plugin.error = error.message
@@ -503,15 +542,14 @@ class PluginManager {
 
     plugin.status = 'starting'
     try {
-      const initPromise = Promise.resolve().then(() => plugin.module.init(this.getContext(plugin)))
-      await withTimeout(initPromise, this.initTimeoutMs, `timed out after ${formatDuration(this.initTimeoutMs)}`)
+      await withTimeout(this.invokeHook(plugin, 'init', {}, []), this.initTimeoutMs, `timed out after ${formatDuration(this.initTimeoutMs)}`)
       plugin.status = 'running'
       this.scheduleJobs(plugin)
-      Logger.info(`[PluginManager] Started plugin "${manifest.name}" v${manifest.version}${plugin.isDev ? ' (development)' : ''}`)
+      Logger.info(`[PluginManager] Started plugin "${manifest.name}" v${manifest.version}${plugin.isDev ? ' (development)' : ''}${plugin.process ? ` in its own process (pid ${plugin.process.pid})` : ''}`)
     } catch (error) {
       plugin.status = 'failed'
       plugin.error = `init failed: ${error?.message || error}`
-      Logger.error(`[PluginManager] Plugin "${manifest.name}" init failed`, error)
+      Logger.error(`[PluginManager] Plugin "${manifest.name}" init failed`, error instanceof PluginHookError ? error.remoteStack || error.message : error)
       await this.cleanUp(plugin)
     }
   }
@@ -525,12 +563,11 @@ class PluginManager {
   async stop(plugin) {
     // No new job runs while the plugin shuts down
     this.stopJobs(plugin)
-    if (plugin.status === 'running' && typeof plugin.module?.shutdown === 'function') {
+    if (plugin.status === 'running' && plugin.hooks.has('shutdown')) {
       try {
-        const shutdownPromise = Promise.resolve().then(() => plugin.module.shutdown(this.getContext(plugin)))
-        await withTimeout(shutdownPromise, this.shutdownTimeoutMs, `timed out after ${formatDuration(this.shutdownTimeoutMs)}`)
+        await withTimeout(this.invokeHook(plugin, 'shutdown', {}, []), this.shutdownTimeoutMs, `timed out after ${formatDuration(this.shutdownTimeoutMs)}`)
       } catch (error) {
-        Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" shutdown failed`, error)
+        Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" shutdown failed`, error instanceof PluginHookError ? error.remoteStack || error.message : error)
       }
     }
     if (plugin.status === 'running' || plugin.status === 'starting') {
@@ -542,18 +579,28 @@ class PluginManager {
   /** @param {PluginEntry} plugin */
   async cleanUp(plugin) {
     plugin.runId++
+    clearTimeout(plugin.restartTimer)
+    plugin.restartTimer = null
     this.stopJobs(plugin)
     for (const unsubscribe of plugin.subscriptions.splice(0)) unsubscribe()
     // Hooks that are still running can stop their work
     for (const controller of plugin.hookControllers) controller.abort(new Error('The plugin stopped'))
     plugin.hookControllers.clear()
+    plugin.hooks = new Set()
     plugin.module = null
+    const pluginProcess = plugin.process
+    plugin.process = null
+    if (pluginProcess) await pluginProcess.stop()
     clearRequireCache(await this.getFolderPaths(plugin))
   }
 
   /** Stop all running plugins, e.g. when the server stops. Does not change whether they are enabled. */
   async stopAll() {
     for (const plugin of this.plugins) {
+      if (plugin.status === 'restarting') {
+        await this.cleanUp(plugin)
+        plugin.status = this.getStoppedStatus(plugin)
+      }
       if (plugin.status !== 'running') continue
       await this.stop(plugin)
       plugin.status = this.getStoppedStatus(plugin)
@@ -586,10 +633,10 @@ class PluginManager {
    * @returns {Promise<PluginEntry>}
    */
   async rediscover(plugin) {
+    // The old entry stays in the list until the new one is ready, so the plugin can be found meanwhile
+    const updated = await this.discover({ basePath: Path.dirname(plugin.path), dirname: plugin.dirname, isDev: plugin.isDev, replacing: plugin })
     const index = this.plugins.indexOf(plugin)
-    if (index >= 0) this.plugins.splice(index, 1)
-    const updated = await this.discover({ basePath: Path.dirname(plugin.path), dirname: plugin.dirname, isDev: plugin.isDev })
-    if (index >= 0) this.plugins.splice(index, 0, updated)
+    if (index >= 0) this.plugins.splice(index, 1, updated)
     else this.plugins.push(updated)
     return updated
   }
@@ -696,6 +743,9 @@ class PluginManager {
       this.plugins = this.plugins.filter((p) => p !== plugin)
 
       const instance = await Database.pluginModel.findByPk(plugin.manifest.id)
+      if (deleteData) {
+        await fs.remove(this.getDataPath(plugin)).catch((error) => Logger.error(`[PluginManager] Failed to remove the data folder of plugin "${plugin.manifest.name}"`, error))
+      }
       if (instance && deleteData) {
         await instance.destroy()
       } else if (instance) {
@@ -750,6 +800,10 @@ class PluginManager {
       repositoryUrl: manifest?.repositoryUrl || null,
       documentationUrl: manifest?.documentationUrl || null,
       apiVersion: manifest ? manifest.apiVersion : null,
+      permissions: manifest?.permissions || null,
+      // Plugins with full access, and plugins for API version 0, run inside the server
+      runsInOwnProcess: manifest ? this.runsInOwnProcess(plugin) : null,
+      pid: plugin.process?.pid ?? null,
       status: plugin.status,
       isLoaded: this.isLoaded(plugin),
       isDev: plugin.isDev,
@@ -781,7 +835,7 @@ class PluginManager {
   }
 
   /**
-   * Running plugins with extensions the user can use or settings for users. Sent to clients on login/authorize.
+   * Running plugins with extensions or pages the user can use, or settings for users. Sent to clients on login/authorize.
    * Plugin config is never included.
    *
    * @param {import('../models/User')} user
@@ -796,6 +850,7 @@ class PluginManager {
         version: plugin.manifest.version,
         strings: this.getStrings(plugin.manifest.localization, language),
         hasUserConfig: !!plugin.manifest.userConfig,
+        pages: plugin.manifest.pages.filter((page) => this.checkUserCanUsePage(user, page)).map((page) => ({ name: page.name, label: page.label, labelKey: page.labelKey || null, icon: page.icon || null })),
         extensions: plugin.manifest.extensions
           .filter((ext) => this.checkUserCanUseExtension(user, ext))
           .map((ext) => ({
@@ -806,7 +861,7 @@ class PluginManager {
             prompt: ext.prompt
           }))
       }))
-      .filter((plugin) => plugin.extensions.length || plugin.hasUserConfig)
+      .filter((plugin) => plugin.extensions.length || plugin.hasUserConfig || plugin.pages.length)
   }
 }
 

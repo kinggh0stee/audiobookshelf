@@ -19,9 +19,10 @@ const { parseRepositoryIndex, validateRepositoryUrl } = PluginRepositoryManager
 const PLUGIN_ID = '4b8f6a2e-6c1d-4f5e-9b3a-2d7c8e9f0a1b'
 const OTHER_PLUGIN_ID = '7d2e9c4b-1a3f-4e6d-8b5c-0f9a2e4d6c8b'
 
+// The plugin runs in its own process, so it counts its starts in its storage
 const PLUGIN_INDEX_JS = `
-module.exports.init = (context) => {
-  global.__repoTestInits = (global.__repoTestInits || 0) + 1
+module.exports.init = async (context) => {
+  await context.storage.set('inits', (context.storage.get('inits') || 0) + 1)
 }
 `
 
@@ -120,7 +121,10 @@ describe('PluginRepositoryManager', () => {
       const [latest, older] = index.plugins[0].releases
       expect(latest.version).to.equal('1.0.0')
       expect(latest.downloadUrl).to.equal('https://example.com/abs/releases/example-plugin-1.0.0.zip')
+      expect(latest.permissions).to.deep.equal({ network: [{ configField: 'webhookUrl' }], events: ['mediaProgress.finished'], libraryItems: true, users: true, fullAccess: false })
       expect(older.apiVersion).to.equal(0)
+      // Plugins for API version 0 run inside the server
+      expect(older.permissions.fullAccess).to.be.true
     })
 
     const release = (overrides = {}) => ({ version: '1.0.0', downloadUrl: 'releases/plugin-1.0.0.zip', sha256: 'A'.repeat(64), ...overrides })
@@ -157,9 +161,13 @@ describe('PluginRepositoryManager', () => {
         downloadUrl: 'https://example.com/abs/releases/plugin-1.0.0.zip',
         sha256: 'a'.repeat(64),
         changelog: null,
-        releasedAt: null
+        releasedAt: null,
+        // Plugins written for API version 0 always have full access
+        permissions: { network: [], events: [], libraryItems: false, users: false, fullAccess: true }
       })
       expect(plugin.releases[0].downloadUrl).to.equal('https://cdn.example.com/p.zip')
+      // null when the index does not list the permissions of an API version 1 release
+      expect(plugin.releases[0].permissions).to.be.null
     })
 
     it('should skip invalid plugins and releases with warnings', () => {
@@ -247,7 +255,6 @@ describe('PluginRepositoryManager', () => {
       pluginsPath = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-plugin-repo-test-'))
       await PluginManager.init({ pluginsPath, enabled: true, devPluginsPath: null })
       PluginRepositoryManager.indexCache.clear()
-      global.__repoTestInits = 0
     })
 
     afterEach(async () => {
@@ -257,8 +264,12 @@ describe('PluginRepositoryManager', () => {
       await new Promise((resolve) => server.close(resolve))
       await fs.rm(pluginsPath, { recursive: true, force: true })
       await Database.sequelize.close()
-      delete global.__repoTestInits
     })
+
+    /** @returns {Promise<number>} how often the test plugin started */
+    const countInits = async () => (await Database.pluginModel.findByPk(PLUGIN_ID))?.extraData?.inits || 0
+    /** @returns {Promise<string[]>} the plugins folder without the data folder of plugins */
+    const readPluginsFolder = async () => (await fs.readdir(pluginsPath)).filter((name) => name !== '.data')
 
     describe('repositories', () => {
       it('should add a repository after loading its index, and refuse the same url twice', async () => {
@@ -332,8 +343,10 @@ describe('PluginRepositoryManager', () => {
         const { plugin, message } = await PluginRepositoryManager.installPlugin({ repositoryId: repository.id, pluginId: PLUGIN_ID })
         expect(message).to.be.null
         expect(plugin.status).to.equal('running')
-        expect(global.__repoTestInits).to.equal(1)
-        expect(await fs.readdir(pluginsPath)).to.deep.equal([PLUGIN_ID])
+        expect(await countInits()).to.equal(1)
+        // Plugins from repositories that do not ask for full access run in their own process
+        expect(plugin.process.pid).to.be.a('number').and.not.equal(process.pid)
+        expect(await fs.readdir(pluginsPath)).to.have.members([PLUGIN_ID, '.data'])
         expect(await fs.readdir(Path.join(pluginsPath, PLUGIN_ID))).to.have.members(['manifest.json', 'index.js'])
         const record = await Database.pluginModel.findByPk(PLUGIN_ID)
         expect(record.source).to.include({ type: 'repository', repositoryId: repository.id, version: '1.0.0', sha256: release1.sha256, downloadUrl: `${baseUrl}/p-1.0.0.zip` })
@@ -355,9 +368,72 @@ describe('PluginRepositoryManager', () => {
         const updated = await PluginRepositoryManager.installPlugin({ repositoryId: repository.id, pluginId: PLUGIN_ID })
         expect(updated.plugin.manifest.version).to.equal('1.1.0')
         expect(updated.plugin.status).to.equal('running')
-        expect(global.__repoTestInits).to.equal(2)
+        expect(await countInits()).to.equal(2)
         ;[catalogPlugin] = (await PluginRepositoryManager.getCatalog()).plugins
         expect(catalogPlugin.updateAvailable).to.be.false
+      })
+
+      it('should approve the permissions shown in the catalog and leave a plugin that needs more waiting for approval', async () => {
+        const permissions = { network: ['api.example.com'], events: ['user.login'] }
+        const normalized = { network: ['api.example.com'], events: ['user.login'], libraryItems: false, users: false, fullAccess: false }
+        const release1 = await serveRelease('/p-1.0.0.zip', releaseFiles({ permissions }), { permissions })
+        // The index says version 2 needs the same permissions, but its manifest also asks for users
+        const release2 = await serveRelease('/p-2.0.0.zip', releaseFiles({ version: '2.0.0', permissions: { ...permissions, users: true } }), { permissions })
+        const repository = await PluginRepositoryManager.addRepository(serveIndex('/index.json', [{ id: PLUGIN_ID, name: 'Repo plugin', releases: [release2, release1] }]))
+        const [catalogPlugin] = (await PluginRepositoryManager.getCatalog()).plugins
+        expect(catalogPlugin.releases.map((r) => r.permissions)).to.deep.equal([normalized, normalized])
+
+        // Without the permissions the root user saw, nothing is approved
+        let result = await PluginRepositoryManager.installPlugin({ repositoryId: repository.id, pluginId: PLUGIN_ID, version: '1.0.0' })
+        expect(result.needsApproval).to.be.true
+        expect(result.plugin.status).to.equal('awaitingApproval')
+        expect(result.message).to.equal('"Repo plugin" v1.0.0 was installed, but it needs permissions that were not approved: connect to api.example.com; server events user.login. Check them and approve the plugin to start it.')
+        expect((await Database.pluginModel.findByPk(PLUGIN_ID)).approvedHash).to.be.null
+        expect(await countInits()).to.equal(0)
+
+        result = await PluginRepositoryManager.installPlugin({ repositoryId: repository.id, pluginId: PLUGIN_ID, version: '1.0.0', permissions })
+        expect(result.needsApproval).to.be.false
+        expect(result.message).to.be.null
+        expect(result.plugin.status).to.equal('running')
+        expect(await countInits()).to.equal(1)
+
+        // The update needs more than the approved version and the catalog together
+        result = await PluginRepositoryManager.installPlugin({ repositoryId: repository.id, pluginId: PLUGIN_ID, version: '2.0.0', permissions })
+        expect(result.needsApproval).to.be.true
+        expect(result.message).to.match(/needs permissions that were not approved: look up users\./)
+        expect(result.plugin.status).to.equal('awaitingApproval')
+        expect(result.plugin.manifest.version).to.equal('2.0.0')
+        expect(await countInits()).to.equal(1)
+
+        const approved = await PluginManager.enablePlugin(PLUGIN_ID, { hash: result.plugin.hash })
+        expect(approved.status).to.equal('running')
+        expect(await countInits()).to.equal(2)
+      })
+
+      it('should not need approval again for an update that needs no new permissions', async () => {
+        const permissions = { network: ['api.example.com'] }
+        const release1 = await serveRelease('/p-1.0.0.zip', releaseFiles({ permissions }), { permissions })
+        // An index that does not list permissions shows none, but the approved version had them
+        const release2 = await serveRelease('/p-2.0.0.zip', releaseFiles({ version: '2.0.0', permissions }))
+        const repository = await PluginRepositoryManager.addRepository(serveIndex('/index.json', [{ id: PLUGIN_ID, name: 'Repo plugin', releases: [release2, release1] }]))
+        const [catalogPlugin] = (await PluginRepositoryManager.getCatalog()).plugins
+        expect(catalogPlugin.releases.map((r) => r.permissions)).to.deep.equal([null, { network: ['api.example.com'], events: [], libraryItems: false, users: false, fullAccess: false }])
+
+        await PluginRepositoryManager.installPlugin({ repositoryId: repository.id, pluginId: PLUGIN_ID, version: '1.0.0', permissions })
+        const result = await PluginRepositoryManager.installPlugin({ repositoryId: repository.id, pluginId: PLUGIN_ID, version: '2.0.0' })
+        expect(result.needsApproval).to.be.false
+        expect(result.plugin.status).to.equal('running')
+        expect(result.plugin.manifest.version).to.equal('2.0.0')
+        expect(await countInits()).to.equal(2)
+      })
+
+      it('should refuse permissions that are not valid', async () => {
+        const release = await serveRelease('/p-1.0.0.zip', releaseFiles({ permissions: { users: true } }), { permissions: { users: true } })
+        const repository = await PluginRepositoryManager.addRepository(serveIndex('/index.json', [{ id: PLUGIN_ID, name: 'Repo plugin', releases: [release] }]))
+        // Invalid permissions approve nothing
+        const result = await PluginRepositoryManager.installPlugin({ repositoryId: repository.id, pluginId: PLUGIN_ID, permissions: { users: 'yes' } })
+        expect(result.needsApproval).to.be.true
+        expect(result.plugin.status).to.equal('awaitingApproval')
       })
 
       it('should install a chosen older version', async () => {
@@ -389,7 +465,7 @@ describe('PluginRepositoryManager', () => {
           expect(error.message).to.match(message)
         }
         expect(PluginManager.getPlugin(PLUGIN_ID)).to.be.null
-        expect(global.__repoTestInits).to.equal(0)
+        expect(await countInits()).to.equal(0)
         // Temporary files are removed
         expect(await fs.readdir(pluginsPath)).to.deep.equal([])
       })
