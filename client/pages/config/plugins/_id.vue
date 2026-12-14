@@ -23,6 +23,20 @@
 
       <p v-if="plugin.status !== 'running'" class="text-sm text-warning mb-4">{{ plugin.hasRecord ? $strings.MessagePluginNotRunning : $strings.MessagePluginEnableToChangeSettings }}</p>
 
+      <h2 class="text-base font-semibold mb-1">{{ $strings.HeaderPermissions }}</h2>
+      <plugins-permissions class="mb-1" :permissions="plugin.permissions" :config-fields="configFormFields" />
+      <p class="text-xs text-gray-400 mb-4">{{ processText }}</p>
+
+      <template v-if="pages.length">
+        <h2 class="text-base font-semibold mb-1">{{ $strings.HeaderPluginPages }}</h2>
+        <div class="flex flex-wrap gap-2 mb-4">
+          <nuxt-link v-for="page in pages" :key="page.name" :to="page.path" class="flex items-center text-sm rounded-md border border-white/20 px-2 py-1 hover:bg-white/5" :class="isPluginRunning ? '' : 'pointer-events-none opacity-50'">
+            <span class="material-symbols text-base mr-1" aria-hidden="true">{{ page.icon || 'article' }}</span>
+            <span>{{ page.label }}</span>
+          </nuxt-link>
+        </div>
+      </template>
+
       <div class="w-full h-px bg-white/10 my-4" />
 
       <plugins-config-form v-if="hasConfigFields" :form-fields="configFormFields" :description="configDescription" :config="plugin.config" :secrets-set="plugin.secretsSet || []" :save-url="`/api/plugins/${encodeURIComponent(plugin.id)}/config`" :id-prefix="`plugin-config-${plugin.id}`" :disabled="!plugin.hasRecord" @saved="configSaved" />
@@ -157,6 +171,21 @@ export default {
     },
     metadataProviders() {
       return this.manifest.metadataProviders || []
+    },
+    processText() {
+      if (!this.plugin.runsInOwnProcess) return this.$strings.LabelPluginRunsInServer
+      return this.plugin.pid ? this.$getString('LabelPluginRunsInOwnProcessPid', [String(this.plugin.pid)]) : this.$strings.LabelPluginRunsInOwnProcess
+    },
+    pages() {
+      const isRoot = this.$store.getters['user/getIsRoot']
+      // Only admins open this page, so "user" and "admin" pages are for them
+      return (this.manifest.pages || [])
+        .filter((page) => page.access !== 'root' || isRoot)
+        .map((page) => ({
+          ...page,
+          label: translate(this.strings, page.labelKey, page.label),
+          path: `/plugins/${encodeURIComponent(this.plugin.id)}/${encodeURIComponent(page.name)}`
+        }))
     },
     documentationUrl() {
       return this.safeUrl(this.plugin.documentationUrl)

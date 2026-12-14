@@ -58,6 +58,28 @@ function findExtension(req, res, extensionName, isPanel) {
   return { plugin, extension }
 }
 
+/**
+ * Find a running plugin and one of its pages that the user can open
+ *
+ * @param {RequestWithUser} req
+ * @param {Response} res
+ * @returns {{ plugin: import('../managers/PluginManager').PluginEntry, page: import('../utils/pluginManifest').PluginPage }|null} null after sending an error
+ */
+function findPage(req, res) {
+  const plugin = PluginManager.getLoadedPlugin(req.params.id)
+  const page = plugin ? plugin.manifest.pages.find((p) => p.name === req.params.page) : null
+  if (!page) {
+    res.status(404).send('Plugin page not found')
+    return null
+  }
+  if (!PluginManager.checkUserCanUsePage(req.user, page)) {
+    Logger.warn(`[PluginController] User "${req.user.username}" attempted to open page "${page.name}" of plugin "${plugin.manifest.name}" that needs ${page.access}`)
+    res.sendStatus(403)
+    return null
+  }
+  return { plugin, page }
+}
+
 class PluginController {
   constructor() {}
 
@@ -74,6 +96,8 @@ class PluginController {
       devPluginsPath: PluginManager.devPluginsPath,
       loadError: PluginManager.loadError,
       events: PluginManager.eventNames,
+      // Node's permission model limits what plugins in their own process can read and write
+      hasPermissionModel: PluginManager.hasPermissionModel,
       plugins: PluginManager.plugins.map((plugin) => PluginManager.toJSONForAdmin(plugin))
     })
   }
@@ -231,6 +255,50 @@ class PluginController {
     const result = await PluginManager.getPanel(plugin, extension, req.user, entity.json)
     if (result.error) return res.status(result.status).send(result.error)
     res.json({ panel: result.panel })
+  }
+
+  /**
+   * GET: /api/plugins/:id/pages/:page?language=
+   * Content of a plugin page, from the plugin's onPage hook. language is the language code of the web app, e.g. "de".
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async getPage(req, res) {
+    const found = findPage(req, res)
+    if (!found) return
+    const { plugin, page } = found
+    const result = await PluginManager.getPageContent(plugin, page, req.user, { language: req.query.language })
+    if (result.error) return res.status(result.status).send(result.error)
+    res.json({
+      plugin: { id: plugin.manifest.id, name: plugin.manifest.name },
+      page: { name: page.name, label: page.label, labelKey: page.labelKey || null, icon: page.icon || null },
+      content: result.content
+    })
+  }
+
+  /**
+   * POST: /api/plugins/:id/pages/:page/action
+   * Submit a form, click a button or a row action on a plugin page.
+   * Body: { action: string, rowId?: string, values?: Object, language?: string }
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async runPageAction(req, res) {
+    const found = findPage(req, res)
+    if (!found) return
+    const { plugin, page } = found
+    const body = req.body || {}
+    const result = await PluginManager.runPageAction(plugin, page, req.user, { action: body.action, rowId: body.rowId, values: body.values, language: body.language })
+    if (result.status) return res.status(result.status).send(result.error)
+    if (result.errors?.length) return res.status(400).send(result.errors.join('\n'))
+    if (!result.success) {
+      if (result.timedOut) return res.status(504).send('The plugin took too long to respond')
+      if (result.threw) return res.status(500).send('Plugin page action failed')
+      return res.status(400).send(result.message || 'Plugin page action failed')
+    }
+    res.json({ message: result.message })
   }
 
   /**
@@ -447,18 +515,21 @@ class PluginController {
 
   /**
    * POST: /api/plugins/install
-   * Body: { repositoryId: string, pluginId: string, version?: string }
-   * Download a plugin from a repository, install or update it, approve it and start it. Root only
+   * Body: { repositoryId: string, pluginId: string, version?: string, permissions?: Object }
+   * Download a plugin from a repository, install or update it, approve it and start it. Root only.
+   * permissions: the permissions of the release shown to the user. A plugin that needs other permissions
+   * is installed but waits for approval (needsApproval in the response).
    *
    * @param {RequestWithUser} req
    * @param {Response} res
    */
   async install(req, res) {
-    const { repositoryId, pluginId, version } = req.body || {}
+    const { repositoryId, pluginId, version, permissions } = req.body || {}
     try {
-      const { plugin, message } = await PluginRepositoryManager.installPlugin({ repositoryId, pluginId, version: version ?? null })
+      const { plugin, message, needsApproval } = await PluginRepositoryManager.installPlugin({ repositoryId, pluginId, version: version ?? null, permissions: permissions ?? null })
       res.json({
         message,
+        needsApproval,
         plugin: PluginManager.toJSONForAdmin(plugin)
       })
     } catch (error) {

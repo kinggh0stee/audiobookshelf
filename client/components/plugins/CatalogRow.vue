@@ -26,6 +26,7 @@
       </div>
       <template v-if="selectedRelease">
         <p v-if="selectedRelease.incompatibility" class="text-sm text-error pt-1">{{ selectedRelease.incompatibility }}</p>
+        <plugins-permissions class="pt-1" :permissions="selectedRelease.permissions || null" />
         <p v-if="releasedAtText" class="text-xs text-gray-400 pt-1">{{ $getString('LabelPluginReleasedAt', [releasedAtText]) }}</p>
         <p v-if="selectedRelease.changelog" class="text-sm text-gray-300 pt-1 whitespace-pre-line break-words max-h-40 overflow-y-auto">{{ selectedRelease.changelog }}</p>
       </template>

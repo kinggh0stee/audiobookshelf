@@ -12,7 +12,9 @@
       <p v-if="plugin.owner" class="text-sm text-gray-400">{{ plugin.owner }}</p>
       <p v-if="plugin.description" class="text-sm text-gray-200 pt-1">{{ plugin.description }}</p>
       <p v-if="plugin.status === 'failed' && plugin.error" class="text-sm text-error pt-1 break-words whitespace-pre-line">{{ plugin.error }}</p>
+      <p v-else-if="plugin.status === 'restarting' && plugin.error" class="text-sm text-warning pt-1 break-words whitespace-pre-line">{{ plugin.error }}</p>
       <p v-if="plugin.status === 'awaitingApproval'" class="text-sm text-warning pt-1">{{ plugin.wasApproved ? $strings.MessagePluginFilesChanged : $strings.MessagePluginNeedsApproval }}</p>
+      <plugins-permissions v-if="plugin.permissions" class="pt-1" :permissions="plugin.permissions" :config-fields="configFields" />
       <p class="text-xs text-gray-400 pt-1">{{ sourceText }}</p>
       <p class="text-xs text-gray-400 pt-0.5 font-mono break-all">{{ plugin.path }}</p>
       <div v-if="actions.length" class="flex flex-wrap gap-2 pt-2">
@@ -61,7 +63,7 @@ export default {
     iconClass() {
       if (this.status === 'running') return 'text-success'
       if (this.status === 'failed') return 'text-error'
-      if (this.status === 'awaitingApproval') return 'text-warning'
+      if (this.status === 'awaitingApproval' || this.status === 'restarting') return 'text-warning'
       return 'text-gray-400'
     },
     statusText() {
@@ -70,15 +72,19 @@ export default {
         starting: this.$strings.LabelPluginStatusStarting,
         disabled: this.$strings.LabelPluginStatusDisabled,
         awaitingApproval: this.$strings.LabelPluginStatusAwaitingApproval,
-        failed: this.$strings.LabelPluginStatusFailed
+        failed: this.$strings.LabelPluginStatusFailed,
+        restarting: this.$strings.LabelPluginStatusRestarting
       }
       return strings[this.status] || this.status
     },
     statusClass() {
       if (this.status === 'running') return 'border-success/60 text-success'
       if (this.status === 'failed') return 'border-error/60 text-error'
-      if (this.status === 'awaitingApproval') return 'border-warning/60 text-warning'
+      if (this.status === 'awaitingApproval' || this.status === 'restarting') return 'border-warning/60 text-warning'
       return 'border-white/20 text-gray-300'
+    },
+    configFields() {
+      return this.plugin.manifest?.config?.formFields || []
     },
     sourceText() {
       if (this.plugin.isDev) return this.$strings.LabelPluginSourceDev
@@ -92,8 +98,8 @@ export default {
       if (this.update) actions.push({ name: 'update', text: this.$strings.ButtonUpdate, color: 'bg-success' })
       if (this.status === 'awaitingApproval') actions.push({ name: 'enable', text: this.$strings.ButtonApproveAndEnable, color: 'bg-success' })
       else if (this.status === 'disabled') actions.push({ name: 'enable', text: this.$strings.ButtonEnable, color: 'bg-success' })
-      if (this.status === 'running' || this.status === 'failed') actions.push({ name: 'reload', text: this.$strings.ButtonReload, color: 'bg-primary' })
-      if (this.status === 'running' || (this.status === 'failed' && this.plugin.isEnabled)) actions.push({ name: 'disable', text: this.$strings.ButtonDisable, color: 'bg-primary' })
+      if (['running', 'failed', 'restarting'].includes(this.status)) actions.push({ name: 'reload', text: this.$strings.ButtonReload, color: 'bg-primary' })
+      if (['running', 'restarting'].includes(this.status) || (this.status === 'failed' && this.plugin.isEnabled)) actions.push({ name: 'disable', text: this.$strings.ButtonDisable, color: 'bg-primary' })
       if (!this.plugin.isDev) actions.push({ name: 'uninstall', text: this.$strings.ButtonUninstall, color: 'bg-error' })
       return actions
     }

@@ -1,5 +1,6 @@
 import InstalledRow from '@/components/plugins/InstalledRow.vue'
 import Btn from '@/components/ui/Btn.vue'
+import Permissions from '@/components/plugins/Permissions.vue'
 import Strings from '@/strings/en-us.json'
 
 describe('<PluginsInstalledRow />', () => {
@@ -22,6 +23,7 @@ describe('<PluginsInstalledRow />', () => {
 
   const stubs = {
     'ui-btn': Btn,
+    'plugins-permissions': Permissions,
     'nuxt-link': {
       props: ['to'],
       render(h) {
@@ -123,5 +125,30 @@ describe('<PluginsInstalledRow />', () => {
     mountRow({}, { disabled: true, processing: 'reload' })
 
     cy.get('button').should('have.length', 3).and('be.disabled')
+  })
+
+  it('says why a plugin is restarting and lets the root user reload or disable it', () => {
+    mountRow({ status: 'restarting', error: 'The plugin process exited with code 1. Restarting in 5 seconds.' })
+
+    cy.contains('span', 'Restarting').should('have.class', 'text-warning')
+    cy.contains('p', 'The plugin process exited with code 1. Restarting in 5 seconds.').should('have.class', 'text-warning')
+    buttonTexts().should('deep.equal', ['Reload', 'Disable', 'Uninstall'])
+  })
+
+  it('lists the permissions of the plugin', () => {
+    const manifest = { config: { formFields: [{ name: 'webhookUrl', type: 'text', label: 'Webhook URL' }] } }
+    mountRow({ manifest, permissions: { network: [{ configField: 'webhookUrl' }], events: ['user.login'], libraryItems: false, users: true, fullAccess: false } })
+
+    cy.get('[data-permission]').then(($items) => {
+      expect([...$items].map((item) => item.dataset.permission)).to.deep.equal(['language', 'notifications', 'group'])
+    })
+    cy.contains('li', 'Connect to the host in the "Webhook URL" setting').should('exist')
+
+    mountRow({ permissions: { network: [], events: [], libraryItems: false, users: false, fullAccess: true } })
+    cy.get('[data-permission="warning"]').should('contain.text', 'Full access')
+
+    // Plugins without a valid manifest have no permissions to show
+    mountRow({ id: null, status: 'failed', error: 'manifest.json is missing', permissions: null })
+    cy.get('[data-permission]').should('not.exist')
   })
 })

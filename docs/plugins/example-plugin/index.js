@@ -47,6 +47,33 @@ function getReports(context) {
 }
 
 /**
+ * Shorten text for a table cell. A page is rejected when a cell is longer than 2000 characters.
+ *
+ * @param {string} text
+ * @param {number} maxLength
+ */
+function clip(text, maxLength) {
+  return text.length > maxLength ? `${text.slice(0, maxLength - 1)}…` : text
+}
+
+/**
+ * Send the reports made since the last summary to the webhook
+ *
+ * @param {Object} context plugin API
+ * @returns {Promise<{ message?: string, error?: string }>}
+ */
+async function sendSummary(context) {
+  const since = context.storage.get('lastSummaryAt') || 0
+  const newReports = getReports(context).filter((r) => r.createdAt > since)
+  if (!newReports.length) return { message: 'No new reports' }
+
+  const sent = await sendWebhook(context, { event: 'summary', since, reports: newReports }, context.signal)
+  if (!sent) return { error: 'Could not send the summary to the webhook' }
+  await context.storage.set('lastSummaryAt', Math.max(...newReports.map((r) => r.createdAt)))
+  return { message: `Sent ${newReports.length} new report(s)` }
+}
+
+/**
  * Save a report from a user and send it to the webhook
  *
  * @param {Object} context plugin API of the onAction hook
@@ -75,6 +102,15 @@ async function addReport(context, report) {
  * @param {Object} context plugin API
  */
 module.exports.init = async (context) => {
+  // Reports saved by version 1.0.0 have no id, which the reports page needs to resolve them
+  const reports = getReports(context)
+  if (reports.some((r) => !r.id)) {
+    await context.storage.set(
+      'reports',
+      reports.map((r) => (r.id ? r : { ...r, id: crypto.randomUUID() }))
+    )
+  }
+
   // Server events arrive after the change is saved, so a slow webhook never delays the server.
   // Errors thrown by handlers, also async ones, are logged.
   context.events.on('mediaProgress.finished', async ({ mediaProgress }) => {
@@ -195,15 +231,7 @@ module.exports.onPanel = async (context, extensionName) => {
 module.exports.onJob = async (context, jobName) => {
   if (jobName !== 'reportSummary') return { error: `Unknown job "${jobName}"` }
   if (!context.getConfig().dailySummary) return { message: 'The daily summary is off' }
-
-  const since = context.storage.get('lastSummaryAt') || 0
-  const newReports = getReports(context).filter((r) => r.createdAt > since)
-  if (!newReports.length) return { message: 'No new reports' }
-
-  const sent = await sendWebhook(context, { event: 'summary', since, reports: newReports }, context.signal)
-  if (!sent) return { error: 'Could not send the summary to the webhook' }
-  await context.storage.set('lastSummaryAt', Math.max(...newReports.map((r) => r.createdAt)))
-  return { message: `Sent ${newReports.length} new report(s)` }
+  return sendSummary(context)
 }
 
 /**
@@ -229,6 +257,113 @@ module.exports.onRequest = async (context, request) => {
   }
 
   return { status: 404, body: { error: 'Not found' } }
+}
+
+/**
+ * Called when a user opens one of the plugin's pages ("pages" in manifest.json), and again before each action on it.
+ * The web app shows the blocks as plain text, in the same style as its own pages.
+ *
+ * @param {Object} context plugin API, with `user` who opened the page
+ * @param {string} pageName page name from manifest.json
+ * @param {{ language: string|null }} request language of the web app, e.g. "de"
+ * @returns {Promise<{ title?: string, blocks: Object[] }>}
+ */
+module.exports.onPage = async (context, pageName, request) => {
+  if (pageName !== 'reports') return { blocks: [{ type: 'text', text: `Unknown page "${pageName}"`, style: 'error' }] }
+
+  const reports = getReports(context)
+  const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000
+  const { webhookUrl } = context.getConfig()
+
+  const blocks = [
+    {
+      type: 'stats',
+      items: [
+        { label: 'Open reports', value: reports.length },
+        { label: 'Items with reports', value: new Set(reports.map((r) => r.libraryItemId)).size },
+        { label: 'Reported in the last 7 days', value: reports.filter((r) => r.createdAt > weekAgo).length }
+      ]
+    },
+    {
+      type: 'table',
+      columns: [
+        { key: 'date', label: 'Date' },
+        { key: 'title', label: 'Item' },
+        { key: 'issue', label: 'Issue' },
+        { key: 'username', label: 'Reported by' },
+        { key: 'details', label: 'Details' }
+      ],
+      // Each row needs an id when the table has row actions: the action gets it as data.rowId
+      rows: reports
+        .slice(-50)
+        .reverse()
+        .map((r) => ({ id: r.id, date: new Date(r.createdAt).toISOString().slice(0, 10), title: clip(r.title, 200), issue: r.issue, username: r.username, details: clip(r.details || '', 300) })),
+      rowActions: [{ name: 'resolve', label: 'Resolve', style: 'success' }],
+      emptyText: 'No open reports'
+    },
+    {
+      type: 'buttons',
+      buttons: [
+        { name: 'sendSummary', label: 'Send summary now' },
+        { name: 'resolveAll', label: 'Resolve all', style: 'error', confirm: 'Resolve all reports? They are removed from the list.' }
+      ]
+    },
+    { type: 'heading', text: 'Webhook' }
+  ]
+
+  if (webhookUrl) {
+    blocks.push(
+      { type: 'text', text: `Reports are sent to ${webhookUrl}`, style: 'muted' },
+      {
+        type: 'form',
+        name: 'testWebhook',
+        submitLabel: 'Send test',
+        formFields: [{ name: 'message', type: 'text', label: 'Test message', required: true, maxLength: 200, default: 'Test from Audiobookshelf' }]
+      }
+    )
+  } else {
+    blocks.push({ type: 'text', text: 'Set a webhook URL in the plugin settings to send reports to another service.', style: 'warning' })
+  }
+
+  return { title: request.language === 'de' ? 'Problemmeldungen' : 'Issue reports', blocks }
+}
+
+/**
+ * Called when a user submits a form, clicks a button or clicks a row action on a plugin page.
+ * The server first calls onPage for the user and checks that the action is on the page, and checks form values.
+ * The web app shows the message or error, then loads the page again.
+ *
+ * @param {Object} context plugin API, with `user` who ran the action
+ * @param {string} pageName
+ * @param {string} actionName name of the form, button or row action
+ * @param {Object} data form values, the button's data, or { rowId } for a row action
+ * @returns {Promise<{ message?: string, error?: string }>}
+ */
+module.exports.onPageAction = async (context, pageName, actionName, data) => {
+  if (actionName === 'resolve') {
+    const reports = getReports(context)
+    const remaining = reports.filter((r) => r.id !== data.rowId)
+    if (remaining.length === reports.length) return { error: 'This report was already resolved' }
+    await context.storage.set('reports', remaining)
+    context.log.info(`"${context.user.username}" resolved a report`)
+    return { message: 'Report resolved' }
+  }
+
+  if (actionName === 'resolveAll') {
+    const count = getReports(context).length
+    await context.storage.set('reports', [])
+    context.log.info(`"${context.user.username}" resolved all ${count} report(s)`)
+    return { message: `Resolved ${count} report(s)` }
+  }
+
+  if (actionName === 'sendSummary') return sendSummary(context)
+
+  if (actionName === 'testWebhook') {
+    const sent = await sendWebhook(context, { event: 'test', message: data.message, username: context.user.username }, context.signal)
+    return sent ? { message: 'Test sent' } : { error: 'Could not send the test. See the server log.' }
+  }
+
+  return { error: `Unknown action "${actionName}"` }
 }
 
 /**

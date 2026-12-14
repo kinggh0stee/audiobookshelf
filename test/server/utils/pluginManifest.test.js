@@ -1,5 +1,5 @@
 const { expect } = require('chai')
-const { validatePluginManifest, validateFormValues, getDefaultFormValues, redactSecrets, DEFAULT_TEXT_MAX_LENGTH, TEXT_MAX_LENGTH_LIMIT, DEFAULT_MAX_ITEMS } = require('../../../server/utils/pluginManifest')
+const { validatePluginManifest, validateFormValues, getDefaultFormValues, redactSecrets, validatePermissions, getUnapprovedPermissions, mergePermissions, describePermissions, normalizeNetworkHost, DEFAULT_TEXT_MAX_LENGTH, TEXT_MAX_LENGTH_LIMIT, DEFAULT_MAX_ITEMS } = require('../../../server/utils/pluginManifest')
 
 const PLUGIN_ID = 'e6205690-916c-4add-9a2b-2548266996ef'
 
@@ -33,7 +33,10 @@ describe('pluginManifest', () => {
         extensions: [],
         jobs: [],
         routes: [],
-        metadataProviders: []
+        metadataProviders: [],
+        pages: [],
+        // Plugins written for API version 0 always have full access
+        permissions: { network: [], events: [], libraryItems: false, users: false, fullAccess: true }
       })
     })
 
@@ -547,6 +550,131 @@ describe('pluginManifest', () => {
       expect(manifest.metadataProviders).to.deep.equal([{ name: 'catalog', label: 'Local catalog', mediaType: 'book' }])
       expect(validateV1({ metadataProviders: [{ name: 'catalog', label: 'Catalog', mediaType: 'podcast' }] }).errors).to.deep.equal(['"metadataProviders[0].mediaType" must be one of book'])
       expect(validateV1({ metadataProviders: [{ name: 'catalog' }] }).errors).to.deep.equal(['"metadataProviders[0].label" is required'])
+    })
+  })
+
+  describe('permissions', () => {
+    const none = { network: [], events: [], libraryItems: false, users: false, fullAccess: false }
+    const v1 = (overrides = {}) => baseManifest({ apiVersion: 1, ...overrides })
+
+    it('should give plugins for API version 0 full access, without "permissions"', () => {
+      expect(validatePluginManifest(baseManifest()).manifest.permissions).to.deep.equal({ ...none, fullAccess: true })
+      expect(validatePluginManifest(baseManifest({ permissions: { users: true } })).errors).to.deep.equal(['"permissions" needs "apiVersion": 1'])
+      expect(validatePluginManifest(baseManifest({ pages: [] })).errors).to.deep.equal(['"pages" needs "apiVersion": 1'])
+    })
+
+    it('should give plugins for API version 1 no permissions unless they ask', () => {
+      expect(validatePluginManifest(v1()).manifest.permissions).to.deep.equal(none)
+      expect(validatePluginManifest(v1({ permissions: { libraryItems: true, users: false, fullAccess: true, events: ['user.login', 'user.login'] } })).manifest.permissions).to.deep.equal({ ...none, libraryItems: true, fullAccess: true, events: ['user.login'] })
+    })
+
+    it('should normalize network hosts and check config fields', () => {
+      const config = {
+        formFields: [
+          { name: 'url', type: 'text', label: 'URL' },
+          { name: 'token', type: 'password', label: 'Token' },
+          { name: 'enabled', type: 'checkbox', label: 'On' }
+        ]
+      }
+      const { manifest, errors } = validatePluginManifest(v1({ config, permissions: { network: ['API.example.com.', 'api.example.com', '*.cdn.example.com:443', '[::1]:8080', '192.168.1.2', '*', { configField: 'url' }, { configField: 'url' }, { configField: 'token' }] } }))
+      expect(errors).to.deep.equal([])
+      expect(manifest.permissions.network).to.deep.equal(['api.example.com', '*.cdn.example.com:443', '[::1]:8080', '192.168.1.2', '*', { configField: 'url' }, { configField: 'token' }])
+
+      const bad = validatePluginManifest(v1({ config, permissions: { network: ['http://example.com', 'example.com:99999', 'exa mple.com', '', { configField: 'enabled' }, { configField: 'missing' }, { configField: 'url', extra: 1 }, 42] } }))
+      expect(bad.manifest).to.be.null
+      expect(bad.errors).to.have.length(8)
+      expect(bad.errors[0]).to.match(/^"permissions\.network\[0\]" must be a host name or IP address/)
+      expect(bad.errors[4]).to.equal('"permissions.network[4].configField" must be the name of a text or password field in "config"')
+      expect(bad.errors[6]).to.equal('"permissions.network[6]" must be a host or { "configField": "name of a config field" }')
+
+      expect(validatePluginManifest(v1({ permissions: { network: Array.from({ length: 51 }, (_, i) => `host${i}.example.com`) } })).errors).to.deep.equal(['"permissions.network" can have at most 50 entries'])
+    })
+
+    it('should reject unknown permissions and values that are not valid', () => {
+      const { errors } = validatePluginManifest(v1({ permissions: { files: true, users: 'yes', events: ['no.such.event'], network: 'example.com' } }))
+      expect(errors).to.have.length(4)
+      expect(errors[0]).to.equal('"permissions" has unknown permissions: files. Known permissions: network, events, libraryItems, users, fullAccess')
+      expect(errors[1]).to.equal('"permissions.users" must be true or false')
+      expect(errors[2]).to.match(/^"permissions\.events" must be an array of server events: libraryItem\.added, /)
+      expect(errors[3]).to.equal('"permissions.network" must be an array')
+      expect(validatePluginManifest(v1({ permissions: [] })).errors).to.deep.equal(['"permissions" must be an object'])
+    })
+
+    it('should validate the permissions of a release in a repository index without config fields', () => {
+      const errors = []
+      expect(validatePermissions({ network: [{ configField: 'anything' }] }, 1, errors, { path: 'plugins[0].releases[0].permissions' })).to.deep.equal({ ...none, network: [{ configField: 'anything' }] })
+      expect(errors).to.deep.equal([])
+      validatePermissions({ users: 1 }, 1, errors, { path: 'plugins[0].releases[0].permissions' })
+      expect(errors).to.deep.equal(['"plugins[0].releases[0].permissions.users" must be true or false'])
+    })
+
+    it('should find the permissions that were not approved', () => {
+      const wanted = { network: ['api.example.com', { configField: 'url' }], events: ['user.login'], libraryItems: true, users: false, fullAccess: false }
+      expect(getUnapprovedPermissions(wanted, null)).to.deep.equal(wanted)
+      expect(getUnapprovedPermissions(none, null)).to.be.null
+      expect(getUnapprovedPermissions(wanted, wanted)).to.be.null
+      expect(getUnapprovedPermissions(wanted, { ...none, network: ['api.example.com'], events: ['user.login'] })).to.deep.equal({ ...none, network: [{ configField: 'url' }], libraryItems: true })
+      // "*" covers every host, full access covers everything
+      expect(getUnapprovedPermissions(wanted, { ...none, network: ['*'] })).to.deep.equal({ ...none, events: ['user.login'], libraryItems: true })
+      expect(getUnapprovedPermissions(wanted, { ...none, fullAccess: true })).to.be.null
+      expect(getUnapprovedPermissions({ ...none, fullAccess: true }, wanted)).to.deep.equal({ ...none, fullAccess: true })
+    })
+
+    it('should merge and describe permissions', () => {
+      const a = { network: ['a.example.com', { configField: 'url' }], events: ['user.login'], libraryItems: true, users: false, fullAccess: false }
+      const b = { network: [{ configField: 'url' }, '*'], events: ['user.login', 'libraryItem.added'], libraryItems: false, users: true, fullAccess: false }
+      expect(mergePermissions(a, b)).to.deep.equal({ network: ['a.example.com', { configField: 'url' }, '*'], events: ['user.login', 'libraryItem.added'], libraryItems: true, users: true, fullAccess: false })
+      expect(mergePermissions(null, b)).to.equal(b)
+      expect(mergePermissions(a, null)).to.equal(a)
+
+      expect(describePermissions(mergePermissions(a, b))).to.equal('connect to a.example.com, the host in the "url" setting, any host; server events user.login, libraryItem.added; read library items; look up users')
+      expect(describePermissions({ ...none, fullAccess: true })).to.equal('full access to the server')
+      expect(describePermissions(none)).to.equal('none')
+    })
+
+    it('should normalize network hosts like the plugin process parses them', () => {
+      expect(normalizeNetworkHost(' Example.COM.:443 ')).to.equal('example.com:443')
+      expect(normalizeNetworkHost('[::1]')).to.equal('[::1]')
+      expect(normalizeNetworkHost('*:8080')).to.equal('*:8080')
+      expect(normalizeNetworkHost('-bad.example.com')).to.be.null
+      expect(normalizeNetworkHost('example.com:0')).to.be.null
+      expect(normalizeNetworkHost(null)).to.be.null
+    })
+  })
+
+  describe('pages', () => {
+    const v1 = (pages) => baseManifest({ apiVersion: 1, pages })
+
+    it('should accept pages, admin only by default', () => {
+      const { manifest, errors } = validatePluginManifest(
+        v1([
+          { name: 'reports', label: 'Reports', labelKey: 'LabelReports', icon: 'bar_chart' },
+          { name: 'mine', label: 'Mine', access: 'user' }
+        ])
+      )
+      expect(errors).to.deep.equal([])
+      expect(manifest.pages).to.deep.equal([
+        { name: 'reports', label: 'Reports', labelKey: 'LabelReports', icon: 'bar_chart', access: 'admin' },
+        { name: 'mine', label: 'Mine', icon: null, access: 'user' }
+      ])
+    })
+
+    it('should reject pages that are not valid', () => {
+      const { errors } = validatePluginManifest(
+        v1([
+          { name: 'a', label: '' },
+          { name: 'b', label: 'B', access: 'guest' },
+          { name: 'c', label: 'C', icon: '<svg>' },
+          { name: 'c', label: 'Again' },
+          { name: '1bad', label: 'Bad' }
+        ])
+      )
+      expect(errors).to.include('"pages[0].label" is required')
+      expect(errors).to.include('"pages[1].access" must be one of user, admin, root')
+      expect(errors).to.include('"pages[2].icon" must be the name of a Material Symbols icon, like "bar_chart"')
+      expect(errors.some((error) => error.startsWith('"pages[3].name"'))).to.be.true
+      expect(errors.some((error) => error.startsWith('"pages[4].name"'))).to.be.true
+      expect(validatePluginManifest(v1(Array.from({ length: 21 }, (_, i) => ({ name: `page${i}`, label: 'Page' })))).errors[0]).to.match(/at most 20/)
     })
   })
 
