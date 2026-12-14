@@ -10,7 +10,7 @@ const Logger = require('../Logger')
 const Database = require('../Database')
 const PluginManager = require('./PluginManager')
 const { version: serverVersion } = require('../../package.json')
-const { SUPPORTED_API_VERSIONS } = require('../utils/pluginManifest')
+const { SUPPORTED_API_VERSIONS, validatePermissions } = require('../utils/pluginManifest')
 
 /** Key of the settings row that stores the list of plugin repositories */
 const SETTINGS_KEY = 'plugin-repositories'
@@ -44,6 +44,7 @@ const SHA256_REGEX = /^[0-9a-f]{64}$/i
  * @property {string|null} requiredServerVersion
  * @property {string} downloadUrl
  * @property {string} sha256 lowercase hex
+ * @property {import('../utils/pluginManifest').PluginPermissions|null} permissions from the release's manifest, null when the index does not list them
  * @property {string|null} changelog
  * @property {string|null} releasedAt
  *
@@ -150,6 +151,14 @@ function parseRepositoryIndex(json, indexUrl) {
       const downloadUrl = toHttpUrl(release.downloadUrl, indexUrl)
       if (!downloadUrl) return warnings.push(`${releasePath} has no valid "downloadUrl"`)
       if (typeof release.sha256 !== 'string' || !SHA256_REGEX.test(release.sha256)) return warnings.push(`${releasePath} has no valid "sha256"`)
+      // The permissions in the release's manifest, shown before installing. null when the index does not list them.
+      let permissions = null
+      if (release.permissions !== undefined || apiVersion < 1) {
+        const permissionErrors = []
+        const validated = validatePermissions(release.permissions, apiVersion, permissionErrors, { path: `${releasePath}.permissions` })
+        if (permissionErrors.length) warnings.push(permissionErrors[0])
+        else permissions = validated
+      }
 
       releases.push({
         version: release.version,
@@ -157,6 +166,7 @@ function parseRepositoryIndex(json, indexUrl) {
         requiredServerVersion: release.requiredServerVersion || null,
         downloadUrl,
         sha256: release.sha256.toLowerCase(),
+        permissions,
         changelog: optionalString(release.changelog),
         releasedAt: optionalString(release.releasedAt)
       })
@@ -599,7 +609,7 @@ class PluginRepositoryManager {
    * @returns {Promise<{ plugin: import('./PluginManager').PluginEntry, message: string|null }>}
    * @throws {PluginManager.PluginError}
    */
-  async installPlugin({ repositoryId, pluginId, version = null }) {
+  async installPlugin({ repositoryId, pluginId, version = null, permissions = null }) {
     const { PluginError } = PluginManager
     if (!PluginManager.enabled || !PluginManager.pluginsPath) throw new PluginError(400, 'Plugins are not enabled')
     if (PluginManager.loadError) throw new PluginError(400, PluginManager.loadError)
@@ -658,7 +668,10 @@ class PluginRepositoryManager {
         sha256: release.sha256,
         installedAt: Date.now()
       }
-      return await PluginManager.installPluginFromFolder(pluginRoot, { source, checkExisting })
+      // The permissions the root user saw in the catalog are approved. A plugin that needs more waits for approval.
+      const permissionErrors = []
+      const approvedPermissions = permissions ? validatePermissions(permissions, 1, permissionErrors) : null
+      return await PluginManager.installPluginFromFolder(pluginRoot, { source, checkExisting, approvedPermissions: permissionErrors.length ? null : approvedPermissions })
     } finally {
       await fs.remove(zipPath).catch(() => {})
       if (extractedPath) await fs.remove(extractedPath).catch(() => {})
