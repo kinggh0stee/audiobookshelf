@@ -1,5 +1,6 @@
 const semver = require('semver')
 const cron = require('../libs/nodeCron')
+const ServerEvents = require('../ServerEvents')
 
 /**
  * Validation for plugin manifest.json files and for the form values
@@ -51,6 +52,18 @@ const METADATA_PROVIDER_MEDIA_TYPES = ['book']
 const MAX_JOBS = 20
 const MAX_ROUTES = 50
 const MAX_METADATA_PROVIDERS = 10
+const MAX_PAGES = 20
+const MAX_NETWORK_HOSTS = 50
+/** Who can open a plugin page */
+const PAGE_ACCESS = ['user', 'admin', 'root']
+/** Names of Material Symbols icons, e.g. "bar_chart" */
+const ICON_REGEX = /^[a-z0-9_]{1,50}$/
+const HOST_LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+/**
+ * A host a plugin can connect to: "*" for any host, or a host name or IP address with an optional port.
+ * "*.example.com" is any subdomain of example.com. IPv6 addresses are in brackets: "[::1]:8080".
+ */
+const NETWORK_HOST_REGEX = new RegExp(`^(?:\\*|(?:\\*\\.)?${HOST_LABEL}(?:\\.${HOST_LABEL})*|\\[[0-9a-f:.]+\\])(?::(\\d{1,5}))?$`)
 /** The "localization" object can be at most this many characters of JSON */
 const LOCALIZATION_MAX_LENGTH = 256 * 1024
 
@@ -127,6 +140,22 @@ const SUPPORTED_API_VERSIONS = [0, 1]
  * @property {string} label
  * @property {'book'} mediaType
  *
+ * @typedef {string|{ configField: string }} PluginNetworkHost A host pattern (see NETWORK_HOST_REGEX), or the host of the URL saved in a text field of "config"
+ *
+ * @typedef PluginPermissions What a plugin can do besides answering its own hooks. Shown to the root user before the plugin is approved.
+ * @property {PluginNetworkHost[]} network hosts the plugin can connect to
+ * @property {string[]} events server events the plugin can subscribe to
+ * @property {boolean} libraryItems read any library item with context.libraryItems.get
+ * @property {boolean} users look up user accounts with context.users.get
+ * @property {boolean} fullAccess runs inside the server process with context.internals. Always true for plugins without "apiVersion": 1.
+ *
+ * @typedef PluginPage A page the web app shows, with content from the plugin's onPage hook
+ * @property {string} name
+ * @property {string} label
+ * @property {string} [labelKey]
+ * @property {string|null} icon Material Symbols icon name
+ * @property {'user'|'admin'|'root'} access
+ *
  * @typedef PluginManifest
  * @property {string} id
  * @property {string} name
@@ -138,6 +167,8 @@ const SUPPORTED_API_VERSIONS = [0, 1]
  * @property {string|null} documentationUrl
  * @property {string|null} requiredServerVersion
  * @property {number} apiVersion 0 when the manifest has none
+ * @property {PluginPermissions} permissions
+ * @property {PluginPage[]} pages
  * @property {Object<string, Object<string, string>>|null} localization translated strings by language code
  * @property {PluginConfigDefinition|null} config settings for admins
  * @property {PluginConfigDefinition|null} userConfig settings each user sets for themselves
@@ -771,6 +802,184 @@ function validateMetadataProviders(providers, errors) {
 }
 
 /**
+ * @param {*} value
+ * @returns {string|null} a valid host pattern in lower case, without a trailing dot
+ */
+function normalizeNetworkHost(value) {
+  if (typeof value !== 'string') return null
+  const host = value
+    .trim()
+    .toLowerCase()
+    .replace(/\.(?=:\d+$|$)/, '')
+  if (!host || host.length > 300) return null
+  const match = host.match(NETWORK_HOST_REGEX)
+  if (!match) return null
+  if (match[1] !== undefined && (Number(match[1]) < 1 || Number(match[1]) > 65535)) return null
+  return host
+}
+
+/**
+ * Validate the "permissions" of a manifest or of a release in a repository index
+ *
+ * @param {*} permissions
+ * @param {number} apiVersion
+ * @param {string[]} errors
+ * @param {Object} [options]
+ * @param {PluginFormField[]|null} [options.configFormFields] fields of "config", to check { configField } hosts. null skips the check.
+ * @param {string} [options.path]
+ * @returns {PluginPermissions}
+ */
+function validatePermissions(permissions, apiVersion, errors, { configFormFields = null, path = 'permissions' } = {}) {
+  /** @type {PluginPermissions} */
+  const normalized = { network: [], events: [], libraryItems: false, users: false, fullAccess: false }
+  if (apiVersion < 1) {
+    // Plugins written for API version 0 get server internals, so they always run inside the server
+    if (permissions !== undefined && permissions !== null) errors.push(`"${path}" needs "apiVersion": 1`)
+    return { ...normalized, fullAccess: true }
+  }
+  if (permissions === undefined || permissions === null) return normalized
+  if (!isPlainObject(permissions)) {
+    errors.push(`"${path}" must be an object`)
+    return normalized
+  }
+
+  const unknownKeys = Object.keys(permissions).filter((key) => !(key in normalized))
+  if (unknownKeys.length) errors.push(`"${path}" has unknown permissions: ${unknownKeys.join(', ')}. Known permissions: ${Object.keys(normalized).join(', ')}`)
+
+  for (const key of ['libraryItems', 'users', 'fullAccess']) {
+    if (permissions[key] === undefined || permissions[key] === null) continue
+    if (typeof permissions[key] !== 'boolean') errors.push(`"${path}.${key}" must be true or false`)
+    else normalized[key] = permissions[key]
+  }
+
+  if (permissions.events !== undefined && permissions.events !== null) {
+    if (!Array.isArray(permissions.events) || permissions.events.some((name) => !ServerEvents.isKnownEvent(name))) {
+      errors.push(`"${path}.events" must be an array of server events: ${ServerEvents.eventNames.join(', ')}`)
+    } else {
+      normalized.events = [...new Set(permissions.events)]
+    }
+  }
+
+  if (permissions.network !== undefined && permissions.network !== null) {
+    if (!Array.isArray(permissions.network)) {
+      errors.push(`"${path}.network" must be an array`)
+    } else if (permissions.network.length > MAX_NETWORK_HOSTS) {
+      errors.push(`"${path}.network" can have at most ${MAX_NETWORK_HOSTS} entries`)
+    } else {
+      permissions.network.forEach((entry, index) => {
+        const entryPath = `${path}.network[${index}]`
+        if (isPlainObject(entry)) {
+          if (Object.keys(entry).length !== 1 || typeof entry.configField !== 'string' || !KEY_REGEX.test(entry.configField)) {
+            errors.push(`"${entryPath}" must be a host or { "configField": "name of a config field" }`)
+            return
+          }
+          if (configFormFields) {
+            const field = configFormFields.find((f) => f.name === entry.configField)
+            if (!field || !TEXT_FIELD_TYPES.includes(field.type)) {
+              errors.push(`"${entryPath}.configField" must be the name of a text or password field in "config"`)
+              return
+            }
+          }
+          if (!normalized.network.some((n) => isPlainObject(n) && n.configField === entry.configField)) normalized.network.push({ configField: entry.configField })
+          return
+        }
+        const host = normalizeNetworkHost(entry)
+        if (!host) {
+          errors.push(`"${entryPath}" must be a host name or IP address with an optional port, like "api.example.com", "*.example.com", "localhost:8080" or "[::1]:8080", or "*" for any host`)
+          return
+        }
+        if (!normalized.network.includes(host)) normalized.network.push(host)
+      })
+    }
+  }
+  return normalized
+}
+
+/**
+ * @param {PluginPermissions} permissions
+ * @param {PluginPermissions|null} approved permissions that were approved before, or null
+ * @returns {PluginPermissions|null} the permissions in `permissions` that `approved` does not have, null if there are none
+ */
+function getUnapprovedPermissions(permissions, approved) {
+  const base = approved || { network: [], events: [], libraryItems: false, users: false, fullAccess: false }
+  // Full access includes every other permission
+  if (base.fullAccess) return null
+  const hostKey = (host) => (typeof host === 'string' ? host : `config:${host.configField}`)
+  const approvedHosts = new Set(base.network.map(hostKey))
+  /** @type {PluginPermissions} */
+  const added = {
+    network: base.network.includes('*') ? [] : permissions.network.filter((host) => !approvedHosts.has(hostKey(host))),
+    events: permissions.events.filter((name) => !base.events.includes(name)),
+    libraryItems: permissions.libraryItems && !base.libraryItems,
+    users: permissions.users && !base.users,
+    fullAccess: permissions.fullAccess && !base.fullAccess
+  }
+  const hasAdded = added.network.length || added.events.length || added.libraryItems || added.users || added.fullAccess
+  return hasAdded ? added : null
+}
+
+/**
+ * @param {PluginPermissions|null} a
+ * @param {PluginPermissions|null} b
+ * @returns {PluginPermissions|null} the permissions in a or b
+ */
+function mergePermissions(a, b) {
+  if (!a) return b
+  if (!b) return a
+  const network = [...a.network]
+  for (const host of b.network) {
+    if (!network.some((n) => JSON.stringify(n) === JSON.stringify(host))) network.push(host)
+  }
+  return {
+    network,
+    events: [...new Set([...a.events, ...b.events])],
+    libraryItems: a.libraryItems || b.libraryItems,
+    users: a.users || b.users,
+    fullAccess: a.fullAccess || b.fullAccess
+  }
+}
+
+/**
+ * @param {PluginPermissions} permissions
+ * @returns {string} the permissions in a sentence, for messages and logs
+ */
+function describePermissions(permissions) {
+  const parts = []
+  if (permissions.fullAccess) parts.push('full access to the server')
+  if (permissions.network.length) parts.push(`connect to ${permissions.network.map((host) => (typeof host === 'string' ? (host === '*' ? 'any host' : host) : `the host in the "${host.configField}" setting`)).join(', ')}`)
+  if (permissions.events.length) parts.push(`server events ${permissions.events.join(', ')}`)
+  if (permissions.libraryItems) parts.push('read library items')
+  if (permissions.users) parts.push('look up users')
+  return parts.join('; ') || 'none'
+}
+
+/**
+ * @param {*} pages
+ * @param {string[]} errors
+ * @returns {PluginPage[]}
+ */
+function validatePages(pages, errors) {
+  return validateNamedList(pages, 'pages', MAX_PAGES, errors, (page, path) => {
+    if (!isNonEmptyString(page.label)) {
+      errors.push(`"${path}.label" is required`)
+    }
+    const access = page.access === undefined || page.access === null ? 'admin' : page.access
+    if (!PAGE_ACCESS.includes(access)) {
+      errors.push(`"${path}.access" must be one of ${PAGE_ACCESS.join(', ')}`)
+    }
+    let icon = null
+    if (page.icon !== undefined && page.icon !== null) {
+      if (typeof page.icon !== 'string' || !ICON_REGEX.test(page.icon)) errors.push(`"${path}.icon" must be the name of a Material Symbols icon, like "bar_chart"`)
+      else icon = page.icon
+    }
+    /** @type {PluginPage} */
+    const normalized = { name: page.name, label: page.label, icon, access }
+    copyTranslationKeys(page, normalized, ['labelKey'], path, errors)
+    return normalized
+  })
+}
+
+/**
  * @param {*} localization
  * @param {string[]} errors
  * @returns {Object<string, Object<string, string>>|null}
@@ -852,10 +1061,12 @@ function validatePluginManifest(manifest) {
 
   // These hand plain data to the plugin, so they need the stable API
   if (apiVersion < 1) {
-    for (const key of ['jobs', 'routes', 'metadataProviders', 'userConfig']) {
+    for (const key of ['jobs', 'routes', 'metadataProviders', 'userConfig', 'pages']) {
       if (manifest[key] !== undefined && manifest[key] !== null) errors.push(`"${key}" needs "apiVersion": 1`)
     }
   }
+
+  const config = validateConfigDefinition(manifest.config, 'config', errors, { allowUserFields: true })
 
   /** @type {PluginManifest} */
   const normalized = {
@@ -869,13 +1080,15 @@ function validatePluginManifest(manifest) {
     requiredServerVersion,
     apiVersion,
     localization: validateLocalization(manifest.localization, errors),
-    config: validateConfigDefinition(manifest.config, 'config', errors, { allowUserFields: true }),
+    config,
     // Users see this form on their account page, so it has no user pickers
     userConfig: apiVersion >= 1 ? validateConfigDefinition(manifest.userConfig, 'userConfig', errors, { allowUserFields: false, requireFields: true }) : null,
     extensions: validateExtensions(manifest.extensions, apiVersion, errors),
     jobs: apiVersion >= 1 ? validateJobs(manifest.jobs, errors) : [],
     routes: apiVersion >= 1 ? validateRoutes(manifest.routes, errors) : [],
-    metadataProviders: apiVersion >= 1 ? validateMetadataProviders(manifest.metadataProviders, errors) : []
+    metadataProviders: apiVersion >= 1 ? validateMetadataProviders(manifest.metadataProviders, errors) : [],
+    pages: apiVersion >= 1 ? validatePages(manifest.pages, errors) : [],
+    permissions: validatePermissions(manifest.permissions, apiVersion, errors, { configFormFields: config?.formFields || [] })
   }
   copyTranslationKeys(manifest, normalized, ['descriptionKey'], '', errors)
 
@@ -990,8 +1203,16 @@ module.exports = {
   ACCOUNT_TYPES,
   ROUTE_METHODS,
   ROUTE_ACCESS,
+  PAGE_ACCESS,
+  LANGUAGE_CODE_REGEX,
   SUPPORTED_API_VERSIONS,
   validatePluginManifest,
+  validatePermissions,
+  getUnapprovedPermissions,
+  mergePermissions,
+  describePermissions,
+  normalizeNetworkHost,
+  validateFormFields,
   validateFormValues,
   getDefaultFormValues,
   redactSecrets,

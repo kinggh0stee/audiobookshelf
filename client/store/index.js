@@ -1,5 +1,5 @@
 import { checkForUpdate, currentVersion } from '@/plugins/version'
-import { translateExtension } from '@/plugins/pluginForms'
+import { translate, translateExtension } from '@/plugins/pluginForms'
 import Vue from 'vue'
 const { Constants } = require('../plugins/constants')
 
@@ -80,6 +80,20 @@ export const getters = {
           pluginName: plugin.name,
           extension: translateExtension(extension, plugin.strings || {})
         }))
+    )
+  },
+  /**
+   * Plugin pages the user can open, with the plugin's text in the current language
+   * @returns {{ pluginId: string, pluginName: string, page: { name: string, label: string, icon: string|null } }[]}
+   */
+  getPluginPages: (state) => {
+    if (!Array.isArray(state.plugins)) return []
+    return state.plugins.flatMap((plugin) =>
+      (plugin.pages || []).map((page) => ({
+        pluginId: plugin.id,
+        pluginName: plugin.name,
+        page: { ...page, label: translate(plugin.strings || {}, page.labelKey, page.label) }
+      }))
     )
   }
 }

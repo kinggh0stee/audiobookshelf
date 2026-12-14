@@ -33,7 +33,7 @@ const isPlainObject = (value) => !!value && typeof value === 'object' && !Array.
  *
  * @typedef PluginApiV1
  * @property {1} apiVersion
- * @property {{ id: string, name: string, version: string, path: string, isDev: boolean }} plugin
+ * @property {{ id: string, name: string, version: string, path: string, isDev: boolean, dataPath: string }} plugin dataPath: a folder for the plugin's files, kept when the plugin is updated
  * @property {{ debug: Function, info: Function, warn: Function, error: Function }} log Writes to the server log, prefixed with the plugin name
  * @property {{ on: (name: string, handler: (payload: Object) => any) => (() => void), names: readonly string[] }} events
  * @property {PluginStorageApi} storage
@@ -135,11 +135,11 @@ function createStorageApi({ read, update }) {
  * @param {import('../managers/PluginManager')} manager
  * @param {PluginEntry} entry
  * @param {string} userId
- * @param {import('../models/PluginUserData')|null} record the user's record, if loaded
+ * @param {Object|null|undefined} storage the user's storage as saved, if loaded
  * @returns {PluginStorageApi}
  */
-function createUserStorageApi(manager, entry, userId, record) {
-  let snapshot = isPlainObject(record?.storage) ? record.storage : {}
+function createUserStorageApi(manager, entry, userId, storage) {
+  let snapshot = isPlainObject(storage) ? storage : {}
   return createStorageApi({
     read: () => snapshot,
     update: (fn) =>
@@ -181,7 +181,8 @@ function createPluginApiV1(manager, entry, extra = {}) {
       name: manifest.name,
       version: manifest.version,
       path: entry.path,
-      isDev: entry.isDev
+      isDev: entry.isDev,
+      dataPath: manager.getDataPath(entry)
     },
     log: {
       debug: (...args) => Logger.debug(prefix, ...args),
@@ -226,7 +227,8 @@ function createPluginApiV1(manager, entry, extra = {}) {
         if (typeof userId !== 'string' || !userId || !(await Database.userModel.getUserById(userId))) {
           throw new Error(`User "${userId}" not found`)
         }
-        return createUserStorageApi(manager, entry, userId, await manager.getUserData(entry, userId))
+        const userData = await manager.getUserData(entry, userId)
+        return createUserStorageApi(manager, entry, userId, userData?.storage)
       }
     },
     internals: {

@@ -354,6 +354,9 @@ class ApiRouter {
     this.router.get('/plugins/:id/panels/:extension', pluginsEnabled, PluginController.getPanel.bind(this))
     this.router.post('/plugins/:id/user-config', pluginsEnabled, PluginController.updateUserConfig.bind(this))
     this.router.post('/plugins/:id/jobs/:jobName/run', pluginsEnabled, pluginsAdmin, PluginController.runJob.bind(this))
+    // Pages of plugins. Each page in the plugin manifest says who can open it.
+    this.router.get('/plugins/:id/pages/:page', pluginsEnabled, PluginController.getPage.bind(this))
+    this.router.post('/plugins/:id/pages/:page/action', pluginsEnabled, PluginController.runPageAction.bind(this))
     // API routes of plugins. Each route in the plugin manifest says who can call it.
     this.router.all(/^\/plugins\/[^/]+\/routes(\/.*)?$/, pluginsEnabled, PluginController.handleRoute.bind(this))
 
