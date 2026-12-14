@@ -8,7 +8,8 @@
       <h1 class="text-lg">{{ plugin.name }}</h1>
     </div>
 
-    <app-settings-content :header-text="plugin.name">
+    <!-- Keyed: going from one plugin's settings to another's reuses this page, and the forms and logs must start again -->
+    <app-settings-content :key="plugin.id" :header-text="plugin.name">
       <template #header-items>
         <p v-if="plugin.version" class="text-sm text-gray-300 ml-2">v{{ plugin.version }}</p>
       </template>
@@ -21,7 +22,11 @@
         <a v-if="repositoryUrl" :href="repositoryUrl" target="_blank" rel="noopener noreferrer" class="flex items-center text-blue-400 hover:underline"> <span class="material-symbols text-base mr-1">code</span>{{ $strings.LabelRepository }} </a>
       </div>
 
-      <p v-if="plugin.status !== 'running'" class="text-sm text-warning mb-4">{{ plugin.hasRecord ? $strings.MessagePluginNotRunning : $strings.MessagePluginEnableToChangeSettings }}</p>
+      <p v-if="missing" class="text-sm text-error border border-error/50 rounded-md px-3 py-2 mb-4">{{ $strings.MessagePluginDevMissing }}</p>
+      <template v-else-if="plugin.status !== 'running'">
+        <p class="text-sm text-warning" :class="plugin.status === 'failed' && plugin.error ? 'mb-1' : 'mb-4'">{{ plugin.hasRecord ? $strings.MessagePluginNotRunning : $strings.MessagePluginEnableToChangeSettings }}</p>
+        <p v-if="plugin.status === 'failed' && plugin.error" class="text-sm text-error mb-4 whitespace-pre-line break-words">{{ plugin.error }}</p>
+      </template>
 
       <h2 class="text-base font-semibold mb-1">{{ $strings.HeaderPermissions }}</h2>
       <plugins-permissions class="mb-1" :permissions="plugin.permissions" :config-fields="configFormFields" />
@@ -87,6 +92,9 @@
           <li v-for="provider in metadataProviders" :key="provider.name" class="text-sm py-0.5">{{ provider.label }}</li>
         </ul>
       </template>
+
+      <div class="w-full h-px bg-white/10 my-4" />
+      <plugins-log-viewer :plugin-id="plugin.id" />
     </app-settings-content>
   </div>
 </template>
@@ -112,7 +120,15 @@ export default {
   },
   data() {
     return {
-      startingJob: null
+      startingJob: null,
+      /** A development plugin that cannot be found right now, e.g. while its manifest has an error */
+      missing: false
+    }
+  },
+  watch: {
+    'plugin.id'() {
+      this.startingJob = null
+      this.missing = false
     }
   },
   computed: {
@@ -254,12 +270,21 @@ export default {
     },
     async pluginsUpdated() {
       // Keep the status current. Unsaved changes in the form stay.
+      let notFound = false
       const plugin = await this.$axios.$get(`/api/plugins/${encodeURIComponent(this.plugin.id)}`).catch((error) => {
         console.error('Failed to get plugin', error)
+        notFound = error.response?.status === 404
         return null
       })
-      if (plugin) this.plugin = plugin
-      else this.$router.replace('/config/plugins')
+      if (plugin) {
+        this.plugin = plugin
+        this.missing = false
+      } else if (notFound && this.plugin.isDev) {
+        // Development plugins come back when their files are fixed. The page and its logs stay open meanwhile.
+        this.missing = true
+      } else if (notFound) {
+        this.$router.replace('/config/plugins')
+      }
     }
   },
   mounted() {

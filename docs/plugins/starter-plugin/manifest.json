@@ -1,0 +1,13 @@
+{
+  "$schema": "../sdk/manifest.schema.json",
+  "id": "00000000-0000-4000-8000-000000000000",
+  "name": "Starter Plugin",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "Says hello. A starting point for a new plugin.",
+  "permissions": {},
+  "config": {
+    "formFields": [{ "name": "greeting", "type": "text", "label": "Greeting", "default": "Hello", "required": true, "maxLength": 50 }]
+  },
+  "extensions": [{ "name": "sayHello", "target": "item.detail.actions", "label": "Say hello" }]
+}
