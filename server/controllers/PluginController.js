@@ -97,6 +97,8 @@ class PluginController {
     res.json({
       pluginsPath: PluginManager.pluginsPath,
       devPluginsPath: PluginManager.devPluginsPath,
+      // Development plugins reload when their files change
+      devPluginsWatched: !!PluginManager.devWatcher,
       loadError: PluginManager.loadError,
       events: PluginManager.eventNames,
       // Node's permission model limits what plugins in their own process can read and write
@@ -125,7 +127,8 @@ class PluginController {
    */
   async getExtensions(req, res) {
     res.json({
-      plugins: PluginManager.getPluginsForUser(req.user, { language: typeof req.query?.lang === 'string' ? req.query.lang : null })
+      plugins: PluginManager.getPluginsForUser(req.user, { language: typeof req.query?.lang === 'string' ? req.query.lang : null }),
+      capabilities: PluginManager.getCapabilities()
     })
   }
 
@@ -302,6 +305,35 @@ class PluginController {
       return res.status(400).send(result.message || 'Plugin page action failed')
     }
     res.json({ message: result.message })
+  }
+
+  /**
+   * GET: /api/plugins/:id/logs?after=
+   * Recent log lines of the plugin, oldest first: what the plugin logged, what its process printed,
+   * and what the server logged about it. `after` returns only lines with a higher id.
+   * Admins get new lines in "plugin_log" socket events after sending the "plugin_log_listen" socket event with the plugin id.
+   *
+   * @param {RequestWithPlugin} req
+   * @param {Response} res
+   */
+  async getLogs(req, res) {
+    const after = Number(req.query.after)
+    res.json({
+      entries: PluginManager.logs.get(req.plugin.manifest.id, { after: Number.isSafeInteger(after) && after > 0 ? after : 0 }),
+      maxEntries: PluginManager.logs.maxEntries
+    })
+  }
+
+  /**
+   * DELETE: /api/plugins/:id/logs
+   * Clear the plugin's recent log lines. The server log keeps them.
+   *
+   * @param {RequestWithPlugin} req
+   * @param {Response} res
+   */
+  async clearLogs(req, res) {
+    PluginManager.logs.clear(req.plugin.manifest.id)
+    res.sendStatus(200)
   }
 
   /**
