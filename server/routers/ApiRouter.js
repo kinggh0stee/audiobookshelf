@@ -12,7 +12,7 @@ const date = require('../libs/dateAndTime')
 
 const CacheManager = require('../managers/CacheManager')
 const RssFeedManager = require('../managers/RssFeedManager')
-const { fileUploadParser, requireUploadPermission } = require('../utils/fileUploadMiddleware')
+const { fileUploadParser, requireUploadPermission, pluginUploadParser } = require('../utils/fileUploadMiddleware')
 
 const LibraryController = require('../controllers/LibraryController')
 const UserController = require('../controllers/UserController')
@@ -38,6 +38,7 @@ const ShareController = require('../controllers/ShareController')
 const StatsController = require('../controllers/StatsController')
 const ApiKeyController = require('../controllers/ApiKeyController')
 const PluginController = require('../controllers/PluginController')
+const PluginRepositoryManager = require('../managers/PluginRepositoryManager')
 
 class ApiRouter {
   constructor(Server) {
@@ -344,6 +345,11 @@ class ApiRouter {
     this.router.get('/plugins/catalog', pluginsEnabled, pluginsAdmin, PluginController.getCatalog.bind(this))
     this.router.get('/plugins/user-settings', pluginsEnabled, PluginController.getUserSettings.bind(this))
     this.router.post('/plugins/install', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.install.bind(this))
+    this.router.post('/plugins/install/url', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.stageFromUrl.bind(this))
+    // Root is checked before the upload is written to disk
+    this.router.post('/plugins/install/upload', pluginsEnabled, pluginsAdmin, pluginsRoot, pluginUploadParser(PluginRepositoryManager.downloadMaxBytes), PluginController.stageFromUpload.bind(this))
+    this.router.post('/plugins/install/staged/:stagedId', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.installStaged.bind(this))
+    this.router.delete('/plugins/install/staged/:stagedId', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.discardStaged.bind(this))
     this.router.get('/plugins/:id', pluginsEnabled, pluginsAdmin, PluginController.getOne.bind(this))
     this.router.delete('/plugins/:id', pluginsEnabled, pluginsAdmin, pluginsRoot, PluginController.uninstall.bind(this))
     this.router.post('/plugins/:id/config', pluginsEnabled, pluginsAdmin, PluginController.updateConfig.bind(this))

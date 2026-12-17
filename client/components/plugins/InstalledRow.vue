@@ -88,7 +88,10 @@ export default {
     },
     sourceText() {
       if (this.plugin.isDev) return this.$strings.LabelPluginSourceDev
-      if (this.plugin.source?.type === 'repository') return this.$getString('LabelPluginSourceRepository', [this.plugin.source.repositoryName])
+      const source = this.plugin.source
+      if (source?.type === 'repository') return this.$getString('LabelPluginSourceRepository', [source.repositoryName])
+      if (source?.type === 'url') return this.$getString('LabelPluginSourceRepository', [source.url])
+      if (source?.type === 'file') return this.$getString('LabelPluginSourceFile', [source.filename])
       return this.$strings.LabelPluginSourceManual
     },
     actions() {
