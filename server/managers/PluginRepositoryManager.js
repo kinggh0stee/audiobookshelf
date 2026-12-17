@@ -562,9 +562,10 @@ class PluginRepositoryManager {
    *
    * @param {string} zipPath
    * @param {string} outputPath
+   * @param {string} [what] what the zip is, for error messages
    * @throws {Error}
    */
-  async extractZip(zipPath, outputPath) {
+  async extractZip(zipPath, outputPath, what = 'The plugin download') {
     const zip = new StreamZip.async({ file: zipPath })
     try {
       const entries = Object.values(await zip.entries())
@@ -575,7 +576,7 @@ class PluginRepositoryManager {
       }
       await zip.extract(null, outputPath)
     } catch (error) {
-      throw new Error(`The plugin download is not a usable zip file: ${error.message}`)
+      throw new Error(`${what} is not a usable zip file: ${error.message}`)
     } finally {
       await zip.close().catch(() => {})
     }
@@ -585,10 +586,11 @@ class PluginRepositoryManager {
    * The folder with manifest.json: the root of the zip, or its only folder
    *
    * @param {string} extractedPath
+   * @param {string} [what] what the zip is, for error messages
    * @returns {Promise<string>}
    * @throws {Error}
    */
-  async findPluginRoot(extractedPath) {
+  async findPluginRoot(extractedPath, what = 'The plugin download') {
     if (await fs.pathExists(Path.join(extractedPath, 'manifest.json'))) return extractedPath
     const names = (await fs.readdir(extractedPath)).filter((name) => name !== '__MACOSX')
     if (names.length === 1) {
@@ -596,7 +598,7 @@ class PluginRepositoryManager {
       const stat = await fs.stat(folderPath)
       if (stat.isDirectory() && (await fs.pathExists(Path.join(folderPath, 'manifest.json')))) return folderPath
     }
-    throw new Error('The plugin download has no manifest.json at the top of the zip or in its only folder')
+    throw new Error(`${what} has no manifest.json at the top of the zip or in its only folder`)
   }
 
   /**

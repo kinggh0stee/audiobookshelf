@@ -2,13 +2,15 @@ const { DataTypes, Model } = require('sequelize')
 
 /**
  * @typedef PluginSource Where an installed plugin came from, null when it was copied into the plugins folder by hand
- * @property {'repository'} type
- * @property {string} repositoryId
- * @property {string} repositoryUrl
- * @property {string} repositoryName
+ * @property {'repository'|'url'|'file'} type repository: from a plugin repository. url: from a link to a zip file. file: from an uploaded zip file.
+ * @property {string} [repositoryId] repository only
+ * @property {string} [repositoryUrl] repository only
+ * @property {string} [repositoryName] repository only
+ * @property {string} [downloadUrl] repository only
+ * @property {string} [url] url only: the link the zip was downloaded from
+ * @property {string} [filename] file only: the name of the uploaded file
  * @property {string} version
- * @property {string} downloadUrl
- * @property {string} sha256
+ * @property {string} sha256 of the zip
  * @property {number} installedAt
  */
 

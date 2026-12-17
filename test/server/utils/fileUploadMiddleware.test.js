@@ -7,14 +7,14 @@ const path = require('path')
 const sinon = require('sinon')
 
 const Logger = require('../../../server/Logger')
-const { fileUploadParser, requireUploadPermission, sweepUploadTempFiles } = require('../../../server/utils/fileUploadMiddleware')
+const { fileUploadParser, requireUploadPermission, sweepUploadTempFiles, pluginUploadParser } = require('../../../server/utils/fileUploadMiddleware')
 
 function listTmpFiles(dir) {
   if (!fs.existsSync(dir)) return []
   return fs.readdirSync(dir).filter((name) => name.startsWith('tmp-'))
 }
 
-function sendMultipart(port, urlPath, extraHeaders = {}) {
+function sendMultipart(port, urlPath, extraHeaders = {}, content = 'probe') {
   return new Promise((resolve, reject) => {
     const boundary = '----AbsUploadTestBoundary'
     const payload = [
@@ -22,7 +22,7 @@ function sendMultipart(port, urlPath, extraHeaders = {}) {
       'Content-Disposition: form-data; name="f"; filename="probe.txt"',
       'Content-Type: text/plain',
       '',
-      'probe',
+      content,
       `--${boundary}--`,
       ''
     ].join('\r\n')
@@ -213,6 +213,40 @@ describe('fileUploadMiddleware', () => {
         expect(status).to.equal(200)
         expect(fs.readFileSync(dest, 'utf8')).to.equal('probe')
         await waitFor(() => listTmpFiles(tmpDir).length === 0)
+      } finally {
+        await closeServer(server)
+      }
+    })
+  })
+
+  describe('pluginUploadParser', () => {
+    it('refuses files over the limit with 413 and leaves no temp file', async () => {
+      const app = express()
+      app.post('/upload', pluginUploadParser(100), (req, res) => res.sendStatus(200))
+      const { server, port } = await listen(app)
+
+      try {
+        expect(await sendMultipart(port, '/upload', {}, 'x'.repeat(1000))).to.equal(413)
+        await waitFor(() => listTmpFiles(tmpDir).length === 0)
+        expect(await sendMultipart(port, '/upload', {}, 'small')).to.equal(200)
+      } finally {
+        await closeServer(server)
+      }
+    })
+
+    it('writes nothing when the user is refused before parsing', async () => {
+      const app = express()
+      app.post(
+        '/upload',
+        (req, res) => res.sendStatus(403),
+        pluginUploadParser(100),
+        (req, res) => res.sendStatus(200)
+      )
+      const { server, port } = await listen(app)
+
+      try {
+        expect(await sendMultipart(port, '/upload')).to.equal(403)
+        expect(listTmpFiles(tmpDir)).to.deep.equal([])
       } finally {
         await closeServer(server)
       }

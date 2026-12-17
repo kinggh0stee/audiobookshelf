@@ -51,6 +51,17 @@ const DATA_FOLDER_NAME = '.data'
 /** Prefix of the ids of plugin metadata providers: plugin-{pluginId}-{providerName} */
 const METADATA_PROVIDER_PREFIX = 'plugin-'
 /**
+ * @param {import('../models/Plugin').PluginSource|null} source
+ * @returns {string} where a plugin was installed from, for log lines: ' from "..."', or '' when unknown
+ */
+function describeSource(source) {
+  if (source?.type === 'repository') return ` from "${source.repositoryName}"`
+  if (source?.type === 'url') return ` from "${source.url}"`
+  if (source?.type === 'file') return ` from the file "${source.filename}"`
+  return ''
+}
+
+/**
  * Version of the format of the extensions, panels and pages that clients get. It changes only when
  * the format changes so that clients written for the old format cannot show it. New extension
  * targets, page block types and form field types do not change it: clients skip the ones they do not know.
@@ -1328,7 +1339,7 @@ class PluginManager {
       if (backupPath) {
         await fs.remove(backupPath).catch((error) => Logger.error(`[PluginManager] Failed to remove "${backupPath}"`, error))
       }
-      this.logPlugin(manifest, 'info', `${existing ? 'Updated' : 'Installed'} plugin "${manifest.name}" v${manifest.version}${source ? ` from "${source.repositoryName}"` : ''}`)
+      this.logPlugin(manifest, 'info', `${existing ? 'Updated' : 'Installed'} plugin "${manifest.name}" v${manifest.version}${describeSource(source)}`)
       this.notifyPluginsChanged()
 
       let message = null
