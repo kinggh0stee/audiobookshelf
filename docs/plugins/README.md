@@ -32,7 +32,7 @@ When plugins are on, admins see a **Plugins** page in the settings of the web cl
 
 The Plugins page has three tabs:
 
-- **Installed**: every plugin folder the server found, with its status.
+- **Installed**: every plugin folder the server found, with its status. The root user can also [install a plugin from a zip file or a link](#installing-from-a-file-or-a-link) here.
 - **Available**: plugins in the plugin repositories you added, to install or update.
 - **Repositories**: the plugin repositories.
 
@@ -55,7 +55,21 @@ The approve button sends the hash that the page showed. If the files changed aft
 
 The Plugins page lists the [permissions](#isolation-and-permissions) each plugin asks for, and the confirm prompt repeats them before a plugin is enabled or installed.
 
-Plugins installed from a repository by the root user are approved when they are installed. Plugins in the development plugins folder need no approval.
+Plugins installed from a repository, a zip file or a link by the root user are approved when they are installed. Plugins in the development plugins folder need no approval.
+
+### Installing from a file or a link
+
+Plugins that are not in a repository can be installed from their zip file. On the **Installed** tab, the root user either clicks **Upload zip file**, or enters a link to the zip and clicks **Check plugin**.
+
+1. The server downloads or receives the zip (at most 100 MB) and unpacks it into a temporary folder in the plugins folder. The zip can hold the plugin files at its root or in one folder, as release zips usually do.
+2. It checks `manifest.json`, that `index.js` exists and that the plugin works with this server. None of the plugin's code runs.
+3. The page shows the plugin's name, version and [permissions](#isolation-and-permissions), and whether it replaces an installed version. **Install** or **Update** installs it the same way as from a repository: the files are approved with the permissions that were shown, the plugin starts, and an update that fails to start is rolled back.
+
+Cancelling removes the temporary folder. The server also removes a checked plugin that is not installed within 30 minutes, and keeps at most 5 waiting at once.
+
+The Installed tab shows where each plugin came from: the link, or the name of the file. Repositories treat such a plugin like one [installed by hand](#installing-a-plugin-by-hand): a repository that has it offers its updates. Uploading or linking a new version of a plugin that came from a repository replaces it too, and it is then no longer tied to that repository.
+
+> A link that uses http is marked in the confirm prompt: anyone on the network path could change the plugin on the way to your server. There is no sha256 to check a link or a file against, so only install zips from people you trust.
 
 ### Installing a plugin by hand
 
@@ -800,6 +814,10 @@ All routes return `404` when plugins are off.
 | `POST /api/plugins/repositories`                    | root      | Body `{ "url": "..." }`. Downloads the index and adds the repository if the index is valid.                                                                                                                                                                                                                                             |
 | `DELETE /api/plugins/repositories/:id`              | root      | Removes a repository. Its plugins stay installed.                                                                                                                                                                                                                                                                                       |
 | `GET /api/plugins/catalog?refresh=1`                | admin     | The plugins in all repositories, with what can be installed. `refresh=1` downloads the indexes again.                                                                                                                                                                                                                                   |
+| `POST /api/plugins/install/url`                     | root      | Body `{ "url": "https://..." }`. Downloads a plugin zip and checks it without installing it. Returns `{ staged }`: its `id`, the plugin's `pluginId`, `name`, `version`, `permissions` and `configFormFields`, its `origin`, `isInsecure` for http links, `sha256`, the `installed` version if there is one, and `expiresAt`.           |
+| `POST /api/plugins/install/upload`                  | root      | Multipart form with one zip in the `file` field. Checks the plugin without installing it and returns `{ staged }`, like `install/url`. `413` if the file is too big.                                                                                                                                                                    |
+| `POST /api/plugins/install/staged/:id`              | root      | Body `{ "permissions": { ... } }`. Installs or updates a plugin from `install/url` or `install/upload`, like `POST /api/plugins/install`. `404` if it was not found or expired.                                                                                                                                                         |
+| `DELETE /api/plugins/install/staged/:id`            | root      | Removes a checked plugin without installing it                                                                                                                                                                                                                                                                                          |
 | `POST /api/plugins/install`                         | root      | Body `{ "repositoryId": "...", "pluginId": "...", "version": "1.0.0", "permissions": { ... } }`. Installs or updates a plugin. Without `version`, installs the newest version that works with this server. `permissions` are the permissions the root user was shown: a plugin that needs more is installed with `needsApproval: true`. |
 
 When plugins are enabled, the login and `POST /api/authorize` responses include `plugins`: each running plugin's `id`, `name`, `version`, `hasUserConfig`, and the `extensions` and `pages` the user can use. They also include `pluginCapabilities`, see [For app developers](#for-app-developers). Plugin settings are never sent to non-admin users.

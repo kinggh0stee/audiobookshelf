@@ -5,7 +5,7 @@ const Database = require('../../Database')
 const { getUnapprovedPermissions, mergePermissions, describePermissions } = require('../../utils/pluginManifest')
 const { PluginError } = require('../../utils/pluginError')
 const { PluginDevWatcher } = require('../../utils/pluginDevWatcher')
-const { INSTALL_TEMP_PREFIX, BACKUP_TEMP_PREFIX, DOWNLOAD_TEMP_PREFIX } = require('./shared')
+const { describeSource, INSTALL_TEMP_PREFIX, BACKUP_TEMP_PREFIX, DOWNLOAD_TEMP_PREFIX } = require('./shared')
 
 /**
  * @typedef {import('../PluginManager').PluginEntry} PluginEntry
@@ -199,7 +199,7 @@ class PluginManagerInstall {
       if (backupPath) {
         await fs.remove(backupPath).catch((error) => Logger.error(`[PluginManager] Failed to remove "${backupPath}"`, error))
       }
-      this.logPlugin(manifest, 'info', `${existing ? 'Updated' : 'Installed'} plugin "${manifest.name}" v${manifest.version}${source ? ` from "${source.repositoryName}"` : ''}`)
+      this.logPlugin(manifest, 'info', `${existing ? 'Updated' : 'Installed'} plugin "${manifest.name}" v${manifest.version}${describeSource(source)}`)
       this.notifyPluginsChanged()
 
       let message = null

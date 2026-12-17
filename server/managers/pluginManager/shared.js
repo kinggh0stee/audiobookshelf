@@ -9,6 +9,17 @@ const CRASH_WINDOW_MS = 10 * 60 * 1000
 const DATA_FOLDER_NAME = '.data'
 /** Prefix of the ids of plugin metadata providers: plugin-{pluginId}-{providerName} */
 const METADATA_PROVIDER_PREFIX = 'plugin-'
+/**
+ * @param {import('../../models/Plugin').PluginSource|null} source
+ * @returns {string} where a plugin was installed from, for log lines: ' from "..."', or '' when unknown
+ */
+function describeSource(source) {
+  if (source?.type === 'repository') return ` from "${source.repositoryName}"`
+  if (source?.type === 'url') return ` from "${source.url}"`
+  if (source?.type === 'file') return ` from the file "${source.filename}"`
+  return ''
+}
+
 /** Prefix of temporary folders in the plugins folder. Folders starting with "." are not loaded as plugins. */
 const INSTALL_TEMP_PREFIX = '.install-'
 const BACKUP_TEMP_PREFIX = '.backup-'
@@ -56,6 +67,7 @@ module.exports = {
   CRASH_WINDOW_MS,
   DATA_FOLDER_NAME,
   METADATA_PROVIDER_PREFIX,
+  describeSource,
   INSTALL_TEMP_PREFIX,
   BACKUP_TEMP_PREFIX,
   DOWNLOAD_TEMP_PREFIX,
