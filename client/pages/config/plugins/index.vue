@@ -30,6 +30,7 @@
         <div v-else class="mt-4">
           <plugins-installed-row v-for="plugin in plugins" :key="plugin.path" :plugin="plugin" :update="getUpdate(plugin)" :can-manage="isRoot" :processing="processingAction(plugin.path)" :disabled="isBusy" @update="updateClick" @enable="enableClick" @reload="reloadClick" @disable="disableClick" @uninstall="uninstallClick" />
         </div>
+        <plugins-manual-install v-if="isRoot && !loadError" :disabled="isBusy && !stagingPlugin" @loading="stagingPlugin = $event" @staged="stagedClick" />
       </div>
 
       <!-- Plugins in the repositories -->
@@ -126,6 +127,8 @@ export default {
       newRepositoryUrl: '',
       addingRepository: false,
       reloadingAll: false,
+      /** A plugin zip is being uploaded or downloaded */
+      stagingPlugin: false,
       /** @type {{ key: string, action: string }|null} */
       processing: null,
       refreshTimeout: null
@@ -141,7 +144,7 @@ export default {
       return this.$store.getters['user/getIsRoot']
     },
     isBusy() {
-      return !!this.processing || this.reloadingAll || this.addingRepository
+      return !!this.processing || this.reloadingAll || this.addingRepository || this.stagingPlugin
     },
     tabItems() {
       return [
@@ -333,6 +336,36 @@ export default {
       await this.runChange(key, key.startsWith('catalog:') ? 'install' : 'update', async () => {
         const data = await this.$axios.$post('/api/plugins/install', { repositoryId: catalogPlugin.repositoryId, pluginId: catalogPlugin.id, version, permissions })
         if (data.message) this.$toast.warning(data.message)
+        else this.$toast.success(installed ? this.$strings.ToastPluginUpdated : this.$strings.ToastPluginInstalled)
+      })
+    },
+    /**
+     * Ask the root user to install a plugin from a zip file or a link, after the server checked it
+     *
+     * @param {Object} staged from POST /api/plugins/install/url or /upload
+     */
+    async stagedClick(staged) {
+      const installed = staged.installed
+      let message = ''
+      if (installed) message = this.$getString('MessageConfirmUpdatePlugin', [staged.name, installed.version, staged.version])
+      else if (staged.origin.type === 'url') message = this.$getString('MessageConfirmInstallPluginFromUrl', [staged.name, staged.version, staged.origin.url])
+      else message = this.$getString('MessageConfirmInstallPluginFromFile', [staged.name, staged.version, staged.origin.filename])
+      if (staged.isInsecure) message += ` ${this.$strings.MessagePluginDownloadInsecure}`
+      const confirmed = await this.confirm({
+        message: `${message} ${describePermissions(staged.permissions, staged.configFormFields, this)}`,
+        yesButtonText: installed ? this.$strings.ButtonUpdate : this.$strings.ButtonInstall
+      })
+      const stagedPath = `/api/plugins/install/staged/${encodeURIComponent(staged.id)}`
+      if (!confirmed) {
+        // The server removes it after a while anyway
+        this.$axios.$delete(stagedPath).catch(() => {})
+        return
+      }
+      // The permissions shown here are approved with the install. A plugin that needs more waits for approval.
+      await this.runChange(`staged:${staged.id}`, 'install', async () => {
+        const data = await this.$axios.$post(stagedPath, { permissions: staged.permissions })
+        if (data.message) this.$toast.warning(data.message)
+        else if (data.plugin.status === 'failed') this.$toast.error(data.plugin.error || this.$strings.ToastFailedToUpdate)
         else this.$toast.success(installed ? this.$strings.ToastPluginUpdated : this.$strings.ToastPluginInstalled)
       })
     },

@@ -2,6 +2,8 @@ const { Request, Response, NextFunction } = require('express')
 const Logger = require('../Logger')
 const PluginManager = require('../managers/PluginManager')
 const PluginRepositoryManager = require('../managers/PluginRepositoryManager')
+const PluginInstallManager = require('../managers/PluginInstallManager')
+const fs = require('../libs/fsExtra')
 
 /**
  * @typedef RequestUserObject
@@ -567,6 +569,84 @@ class PluginController {
     } catch (error) {
       sendError(res, error, 'install plugin')
     }
+  }
+
+  /**
+   * POST: /api/plugins/install/url
+   * Body: { url: string }
+   * Download a plugin zip from a link and check it, without installing it. Root only.
+   * Returns { staged }: the plugin's name, version and permissions. Install it with POST /api/plugins/install/staged/:stagedId.
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async stageFromUrl(req, res) {
+    try {
+      const staged = await PluginInstallManager.stageFromUrl(req.body?.url)
+      res.json({ staged: PluginInstallManager.toStagedJSON(staged) })
+    } catch (error) {
+      sendError(res, error, 'download plugin')
+    }
+  }
+
+  /**
+   * POST: /api/plugins/install/upload
+   * Multipart form with the plugin zip in the "file" field. Checks the plugin without installing it. Root only.
+   * Returns { staged }, as POST /api/plugins/install/url does.
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async stageFromUpload(req, res) {
+    const file = req.files?.file
+    const files = Object.values(req.files || {}).flat()
+    try {
+      if (Array.isArray(file) || files.length > 1) throw new PluginManager.PluginError(400, 'Upload one plugin zip file')
+      const staged = await PluginInstallManager.stageFromUpload(file)
+      res.json({ staged: PluginInstallManager.toStagedJSON(staged) })
+    } catch (error) {
+      sendError(res, error, 'upload plugin')
+    } finally {
+      // Remove any other uploaded files
+      for (const other of files) {
+        if (other !== file && other?.tempFilePath) await fs.remove(other.tempFilePath).catch(() => {})
+      }
+    }
+  }
+
+  /**
+   * POST: /api/plugins/install/staged/:stagedId
+   * Body: { permissions?: Object }
+   * Install or update a plugin from POST /api/plugins/install/url or /upload, approve it and start it. Root only.
+   * permissions: the permissions shown to the user. A plugin that needs other permissions is installed
+   * but waits for approval (needsApproval in the response).
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async installStaged(req, res) {
+    try {
+      const { plugin, message, needsApproval } = await PluginInstallManager.installStaged(req.params.stagedId, req.body?.permissions ?? null)
+      res.json({
+        message,
+        needsApproval,
+        plugin: PluginManager.toJSONForAdmin(plugin)
+      })
+    } catch (error) {
+      sendError(res, error, 'install plugin')
+    }
+  }
+
+  /**
+   * DELETE: /api/plugins/install/staged/:stagedId
+   * Remove a plugin from POST /api/plugins/install/url or /upload without installing it. Root only.
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async discardStaged(req, res) {
+    const removed = await PluginInstallManager.discard(req.params.stagedId)
+    res.sendStatus(removed ? 200 : 404)
   }
 
   /**

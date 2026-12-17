@@ -22,6 +22,28 @@ function fileUploadParser(req, res, next) {
 module.exports.fileUploadParser = fileUploadParser
 
 /**
+ * Multipart parser for plugin zip uploads: one file of at most maxBytes, written to the temp folder.
+ * Bigger uploads are stopped with 413.
+ *
+ * @param {number} maxBytes
+ * @returns {import('express').RequestHandler}
+ */
+function pluginUploadParser(maxBytes) {
+  return (req, res, next) => {
+    fileUpload({
+      defCharset: 'utf8',
+      defParamCharset: 'utf8',
+      useTempFiles: true,
+      tempFileDir: Path.join(global.MetadataPath, 'tmp'),
+      limits: { fileSize: maxBytes, files: 1 },
+      abortOnLimit: true,
+      responseOnLimit: `The file is bigger than ${Math.round(maxBytes / 1024 / 1024)} MB`
+    })(req, res, next)
+  }
+}
+module.exports.pluginUploadParser = pluginUploadParser
+
+/**
  * Reject users without upload permission before the multipart parser writes temp files.
  *
  * @param {import('express').Request} req

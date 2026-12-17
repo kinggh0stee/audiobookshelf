@@ -6,6 +6,7 @@ const Database = require('../../../server/Database')
 const Logger = require('../../../server/Logger')
 const PluginManager = require('../../../server/managers/PluginManager')
 const PluginController = require('../../../server/controllers/PluginController')
+const PluginInstallManager = require('../../../server/managers/PluginInstallManager')
 const { validatePluginManifest } = require('../../../server/utils/pluginManifest')
 
 const PLUGIN_ID = 'e6205690-916c-4add-9a2b-2548266996ef'
@@ -755,6 +756,82 @@ describe('PluginController', () => {
       await PluginController.getPage(makeReq(user, 'overview'), res)
       expect(res.statusCode).to.equal(500)
       expect(res.body).to.equal('Plugin returned an invalid page')
+    })
+  })
+
+  describe('install from a zip or a link', () => {
+    const stagedJSON = { id: 'staged-1', pluginId: PLUGIN_ID, name: 'Zip plugin', version: '1.0.0' }
+
+    it('should stage a plugin from a link', async () => {
+      const stage = sinon.stub(PluginInstallManager, 'stageFromUrl').resolves({ id: 'staged-1' })
+      sinon.stub(PluginInstallManager, 'toStagedJSON').returns(stagedJSON)
+      const res = makeRes()
+      await PluginController.stageFromUrl({ user: adminUser, body: { url: 'https://example.com/p.zip' } }, res)
+      expect(stage.calledOnceWithExactly('https://example.com/p.zip')).to.be.true
+      expect(res.body).to.deep.equal({ staged: stagedJSON })
+    })
+
+    it('should send plugin errors with their status', async () => {
+      sinon.stub(PluginInstallManager, 'stageFromUrl').rejects(new PluginManager.PluginError(400, 'The link is not a valid URL'))
+      const res = makeRes()
+      await PluginController.stageFromUrl({ user: adminUser, body: {} }, res)
+      expect(res.statusCode).to.equal(400)
+      expect(res.body).to.equal('The link is not a valid URL')
+    })
+
+    it('should stage one uploaded file and refuse more', async () => {
+      const stage = sinon.stub(PluginInstallManager, 'stageFromUpload').resolves({ id: 'staged-1' })
+      sinon.stub(PluginInstallManager, 'toStagedJSON').returns(stagedJSON)
+      const file = { tempFilePath: '/nonexistent/tmp-1', name: 'p.zip', size: 10 }
+      let res = makeRes()
+      await PluginController.stageFromUpload({ user: adminUser, files: { file } }, res)
+      expect(stage.calledOnceWithExactly(file)).to.be.true
+      expect(res.body).to.deep.equal({ staged: stagedJSON })
+
+      stage.resetHistory()
+      res = makeRes()
+      await PluginController.stageFromUpload({ user: adminUser, files: { file: [file, file] } }, res)
+      expect(res.statusCode).to.equal(400)
+      expect(res.body).to.equal('Upload one plugin zip file')
+      expect(stage.called).to.be.false
+
+      res = makeRes()
+      await PluginController.stageFromUpload({ user: adminUser, files: { file, other: { tempFilePath: '/nonexistent/tmp-2' } } }, res)
+      expect(res.statusCode).to.equal(400)
+      expect(stage.called).to.be.false
+    })
+
+    it('should install a staged plugin with the permissions that were shown', async () => {
+      const install = sinon.stub(PluginInstallManager, 'installStaged').resolves({ plugin, message: null, needsApproval: false })
+      const res = makeRes()
+      await PluginController.installStaged({ user: adminUser, params: { stagedId: 'staged-1' }, body: { permissions: { users: true } } }, res)
+      expect(install.calledOnceWithExactly('staged-1', { users: true })).to.be.true
+      expect(res.body.needsApproval).to.be.false
+      expect(res.body.message).to.be.null
+      expect(res.body.plugin.id).to.equal(PLUGIN_ID)
+
+      install.resetHistory()
+      await PluginController.installStaged({ user: adminUser, params: { stagedId: 'staged-1' }, body: {} }, makeRes())
+      expect(install.calledOnceWithExactly('staged-1', null)).to.be.true
+    })
+
+    it('should answer 404 for a staged plugin that is gone', async () => {
+      const res = makeRes()
+      await PluginController.installStaged({ user: adminUser, params: { stagedId: 'missing' }, body: {} }, res)
+      expect(res.statusCode).to.equal(404)
+      expect(res.body).to.equal('This plugin was not found. Upload it or enter its link again.')
+    })
+
+    it('should discard a staged plugin', async () => {
+      const discard = sinon.stub(PluginInstallManager, 'discard')
+      discard.withArgs('staged-1').resolves(true)
+      discard.resolves(false)
+      let res = makeRes()
+      await PluginController.discardStaged({ user: adminUser, params: { stagedId: 'staged-1' } }, res)
+      expect(res.statusCode).to.equal(200)
+      res = makeRes()
+      await PluginController.discardStaged({ user: adminUser, params: { stagedId: 'other' } }, res)
+      expect(res.statusCode).to.equal(404)
     })
   })
 })

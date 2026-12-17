@@ -61,6 +61,16 @@ describe('<PluginsInstalledRow />', () => {
     cy.get('@enable').its('firstCall.args.0.id').should('equal', basePlugin.id)
   })
 
+  it('says where a plugin was installed from', () => {
+    mountRow({ source: { type: 'url', url: 'https://example.com/report.zip' } })
+    cy.contains('Installed from https://example.com/report.zip').should('exist')
+  })
+
+  it('names the file a plugin was installed from', () => {
+    mountRow({ source: { type: 'file', filename: 'report-1.0.0.zip' } })
+    cy.contains('Installed from the file "report-1.0.0.zip"').should('exist')
+  })
+
   it('says when the files of an approved plugin changed', () => {
     mountRow({ status: 'awaitingApproval', wasApproved: true, isEnabled: true })
 
