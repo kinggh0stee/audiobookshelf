@@ -696,6 +696,14 @@ describe('PluginController', () => {
       expect(res.body.content.title).to.equal('overview for user (de)')
       expect(res.body.content.blocks.map((block) => block.type)).to.deep.equal(['form', 'buttons'])
 
+      // Apps send lang, as for the extensions
+      res = makeRes()
+      await PluginController.getPage(makeReq(user, 'overview', { query: { lang: 'pt-BR' } }), res)
+      expect(res.body.content.title).to.equal('overview for user (pt-br)')
+      res = makeRes()
+      await PluginController.getPage(makeReq(user, 'overview', { query: { lang: ['de'] } }), res)
+      expect(res.body.content.title).to.equal('overview for user (null)')
+
       res = makeRes()
       await PluginController.getPage(makeReq(user, 'admin'), res)
       expect(res.statusCode).to.equal(403)
@@ -737,9 +745,10 @@ describe('PluginController', () => {
       expect(context.user).to.deep.equal({ id: user.id, username: 'user', type: 'user' })
 
       res = makeRes()
-      await PluginController.runPageAction(makeReq(user, 'overview', { body: { action: 'go', values: { from: 'client' } } }), res)
+      await PluginController.runPageAction(makeReq(user, 'overview', { body: { action: 'go', values: { from: 'client' }, lang: 'fr' } }), res)
       expect(res.statusCode).to.equal(200)
       expect(pageHooks.onPageAction.lastCall.args[3]).to.deep.equal({ from: 'page' })
+      expect(pageHooks.onPage.lastCall.args[2]).to.deep.equal({ language: 'fr' })
 
       res = makeRes()
       await PluginController.runPageAction(makeReq(user, 'overview', { body: { action: 'delete' } }), res)
