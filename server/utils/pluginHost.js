@@ -343,9 +343,7 @@ function startHost() {
     return context
   }
 
-  /**
-   * @param {Object} message start message
-   */
+  /** @param {Object} message start message */
   const start = (message) => {
     state = {
       plugin: message.plugin,
@@ -368,9 +366,7 @@ function startHost() {
     }
   }
 
-  /**
-   * @param {{ id: number, hook: string, props: Object, args: any[] }} message
-   */
+  /** @param {{ id: number, hook: string, props: Object, args: any[] }} message */
   const runHook = (message) => {
     const controller = new AbortController()
     runningHooks.set(message.id, controller)
@@ -393,9 +389,7 @@ function startHost() {
       .finally(() => runningHooks.delete(message.id))
   }
 
-  /**
-   * @param {{ name: string, payload: Object }} message
-   */
+  /** @param {{ name: string, payload: Object }} message */
   const dispatchEvent = (message) => {
     const handlers = eventHandlers.get(message.name)
     if (!handlers) return

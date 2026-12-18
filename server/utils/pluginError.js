@@ -1,6 +1,4 @@
-/**
- * An error with an HTTP status, for plugin errors the API returns to the client
- */
+/** An error with an HTTP status, for plugin errors the API returns to the client */
 class PluginError extends Error {
   /**
    * @param {number} status

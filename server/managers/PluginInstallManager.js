@@ -72,9 +72,7 @@ class PluginInstallManager {
     this.maxAgeMs = STAGED_MAX_AGE_MS
   }
 
-  /**
-   * @throws {PluginManager.PluginError} when plugins cannot be installed now
-   */
+  /** @throws {PluginManager.PluginError} when plugins cannot be installed now */
   checkCanInstall() {
     const { PluginError } = PluginManager
     if (!PluginManager.enabled || !PluginManager.pluginsPath) throw new PluginError(400, 'Plugins are not enabled')
@@ -221,9 +219,7 @@ class PluginInstallManager {
     return true
   }
 
-  /**
-   * Remove all staged plugins, e.g. when plugins are reloaded
-   */
+  /** Remove all staged plugins, e.g. when plugins are reloaded */
   async discardAll() {
     for (const id of [...this.staged.keys()]) await this.discard(id)
   }

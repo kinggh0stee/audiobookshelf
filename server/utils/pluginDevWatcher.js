@@ -76,9 +76,7 @@ class PluginDevWatcher {
     return watcher
   }
 
-  /**
-   * Start watching. Resolves when the watchers are ready.
-   */
+  /** Start watching. Resolves when the watchers are ready. */
   async start() {
     this.baseWatcher = this.createWatcher(this.basePath, { recursive: false }, () => this.schedule())
     await waitForReady(this.baseWatcher)
@@ -88,9 +86,7 @@ class PluginDevWatcher {
     await sync
   }
 
-  /**
-   * @returns {Promise<string[]>} names of the plugin folders: folders, or symlinks to folders, whose names do not start with "."
-   */
+  /** @returns {Promise<string[]>} names of the plugin folders: folders, or symlinks to folders, whose names do not start with "." */
   async getDirnames() {
     const names = await fs.readdir(this.basePath).catch(() => [])
     const dirnames = []
@@ -134,9 +130,7 @@ class PluginDevWatcher {
     return changed
   }
 
-  /**
-   * Report changes once there are none for debounceMs
-   */
+  /** Report changes once there are none for debounceMs */
   schedule() {
     if (this.closed) return
     clearTimeout(this.timer)

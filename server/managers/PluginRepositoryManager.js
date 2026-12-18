@@ -255,9 +255,7 @@ class PluginRepositoryManager {
     this.writeQueue = Promise.resolve()
   }
 
-  /**
-   * @returns {Promise<PluginRepository[]>}
-   */
+  /** @returns {Promise<PluginRepository[]>} */
   async getRepositories() {
     const setting = await Database.models.setting.findByPk(SETTINGS_KEY)
     const repositories = setting?.value?.repositories
@@ -265,9 +263,7 @@ class PluginRepositoryManager {
     return repositories.filter((repo) => isPlainObject(repo) && typeof repo.id === 'string' && typeof repo.url === 'string')
   }
 
-  /**
-   * @param {PluginRepository[]} repositories
-   */
+  /** @param {PluginRepository[]} repositories */
   async saveRepositories(repositories) {
     await Database.models.setting.upsert({
       key: SETTINGS_KEY,
@@ -422,9 +418,7 @@ class PluginRepositoryManager {
     }
   }
 
-  /**
-   * @returns {Promise<ReturnType<PluginRepositoryManager['toRepositoryJSON']>[]>} repositories with their cached state, without fetching
-   */
+  /** @returns {Promise<ReturnType<PluginRepositoryManager['toRepositoryJSON']>[]>} repositories with their cached state, without fetching */
   async getRepositoriesJSON() {
     const repositories = await this.getRepositories()
     return repositories.map((repo) => this.toRepositoryJSON(repo, this.indexCache.get(repo.id)))

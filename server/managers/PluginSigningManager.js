@@ -31,9 +31,7 @@ class PluginSigningManager {
     this.writeQueue = Promise.resolve()
   }
 
-  /**
-   * @returns {Promise<SigningSettings>}
-   */
+  /** @returns {Promise<SigningSettings>} */
   async getSettings() {
     const setting = await Database.models.setting.findByPk(SETTINGS_KEY)
     const value = setting?.value
@@ -41,9 +39,7 @@ class PluginSigningManager {
     return { requireSignatures: value?.requireSignatures === true, trustedKeys }
   }
 
-  /**
-   * @param {SigningSettings} settings
-   */
+  /** @param {SigningSettings} settings */
   async saveSettings(settings) {
     await Database.models.setting.upsert({ key: SETTINGS_KEY, value: { id: SETTINGS_KEY, ...settings } })
   }
@@ -67,9 +63,7 @@ class PluginSigningManager {
     return result
   }
 
-  /**
-   * @returns {Promise<{ requireSignatures: boolean, trustedKeys: { publicKey: string, keyId: string, name: string, addedAt: number }[] }>}
-   */
+  /** @returns {Promise<{ requireSignatures: boolean, trustedKeys: { publicKey: string, keyId: string, name: string, addedAt: number }[] }>} */
   async toJSON() {
     const settings = await this.getSettings()
     return {
@@ -78,9 +72,7 @@ class PluginSigningManager {
     }
   }
 
-  /**
-   * @param {*} value
-   */
+  /** @param {*} value */
   setRequireSignatures(value) {
     if (typeof value !== 'boolean') return Promise.reject(new PluginError(400, 'requireSignatures must be true or false'))
     return this.update(async (settings) => {
@@ -109,9 +101,7 @@ class PluginSigningManager {
     })
   }
 
-  /**
-   * @param {string} keyId key id with or without spaces, see utils/pluginSignature.getKeyId
-   */
+  /** @param {string} keyId key id with or without spaces, see utils/pluginSignature.getKeyId */
   removeTrustedKey(keyId) {
     const wanted = typeof keyId === 'string' ? compactKeyId(keyId.toLowerCase()) : ''
     return this.update(async (settings) => {
