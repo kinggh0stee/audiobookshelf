@@ -923,6 +923,8 @@ class PluginManager {
       try {
         const url = new URL(value.trim())
         if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol) || !url.hostname) continue
+        // A setting names one host. "http://*" would otherwise allow every host.
+        if (url.hostname.includes('*')) continue
         const port = url.port || (url.protocol === 'https:' || url.protocol === 'wss:' ? '443' : '80')
         hosts.push(`${url.hostname}:${port}`)
       } catch {

@@ -574,6 +574,17 @@ describe('PluginManager with plugins in their own process', function () {
         expect(await run('fetch', `http://127.0.0.1:${configPort}/b`)).to.deep.include({ ok: false, code: 'ERR_PLUGIN_NETWORK' })
       })
 
+      it('should take one host from a URL setting, never a wildcard', () => {
+        const hostsFor = (webhookUrl) => PluginManager.getAllowedHosts({ manifest: { permissions: { network: ['api.example.com', { configField: 'webhookUrl' }] } }, instance: { config: { webhookUrl } } })
+        expect(hostsFor('https://hooks.example.com/x')).to.deep.equal(['api.example.com', 'hooks.example.com:443'])
+        expect(hostsFor('http://192.168.1.5:8123/api')).to.deep.equal(['api.example.com', '192.168.1.5:8123'])
+        for (const wildcard of ['http://*', 'https://*/', 'https://*.example.com', 'http://a*b.example.com:8080']) {
+          expect(hostsFor(wildcard), wildcard).to.deep.equal(['api.example.com'])
+        }
+        expect(hostsFor('ftp://files.example.com')).to.deep.equal(['api.example.com'])
+        expect(hostsFor('not a url')).to.deep.equal(['api.example.com'])
+      })
+
       it('should not let plugins listen on ports, use UDP or connect to local sockets', async () => {
         await startPlugin({ permissions: { network: ['*'] } })
         expect(await run('listen')).to.deep.include({ ok: false, code: 'ERR_PLUGIN_NETWORK' })

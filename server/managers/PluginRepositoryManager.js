@@ -523,6 +523,12 @@ class PluginRepositoryManager {
       } catch (error) {
         throw new Error(`Could not download the plugin: ${describeRequestError(error)}`)
       }
+      // A https link must not redirect to http, where the plugin could be changed on the way
+      const finalUrl = response.request?.res?.responseUrl
+      if (url.startsWith('https:') && typeof finalUrl === 'string' && !finalUrl.startsWith('https:')) {
+        response.data.destroy()
+        throw new Error('The download redirected from https to http')
+      }
 
       const hash = crypto.createHash('sha256')
       let bytes = 0

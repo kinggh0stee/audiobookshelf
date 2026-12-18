@@ -84,7 +84,11 @@ The Installed tab shows where each plugin came from: the link, or the name of th
 - **Disable** stops a plugin. It stays stopped until it is enabled again.
 - **Uninstall** stops a plugin and deletes its folder. Its settings and stored data are kept, so installing it again brings them back, unless you choose to delete them too.
 
-After a backup is restored, all plugins are stopped and started again with the restored database.
+### Backups
+
+While plugins are on, only the root user can restore or upload backups, or change the backup folder. A backup is a database file that anyone can edit, and restoring one replaces every user, the root user included.
+
+A restore keeps which plugins are approved and enabled, where they were installed from, and the list of plugin repositories, as they were before the restore. Plugin settings and stored data come from the backup. A plugin that was not in the database before the restore needs approval again. After the restore, all plugins are stopped and started again.
 
 ### Development plugins folder
 
@@ -538,7 +542,7 @@ Plugins can answer HTTP requests under `/api/plugins/{plugin id}/routes/...`, fo
 
 Requests need a signed-in user or an API key (Settings > API Keys), like the rest of the API. Routes are matched in the order of the manifest, and a plugin can have up to 50.
 
-The server calls `onRequest(context, request)`, with `context.user` set to the user who sent the request. `request` is `{ method, path, route, params, query, body, headers }`: `route` is the matched `path` from the manifest, `params` the values of its `:name` parameters, and `body` the parsed JSON or form body (`{}` when the request has none). The `Authorization` and `Cookie` headers are left out.
+The server calls `onRequest(context, request)`, with `context.user` set to the user who sent the request. `request` is `{ method, path, route, params, query, body, headers }`: `route` is the matched `path` from the manifest, `params` the values of its `:name` parameters, and `body` the parsed JSON or form body (`{}` when the request has none). The caller's credentials are left out: the `Authorization`, `Cookie`, `X-Refresh-Token` and `Proxy-Authorization` headers, and the `token` query parameter.
 
 Return `{ status, body }`. `body` is sent as JSON. `status` defaults to `200` and must be 200 to 299 or 400 to 599: plugins cannot set headers, so they cannot redirect. Return nothing for `204 No Content`. If `onRequest` throws or returns something else, the response is `500`; if it takes longer than 30 seconds, `504`.
 

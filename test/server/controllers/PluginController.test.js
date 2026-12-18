@@ -552,6 +552,17 @@ describe('PluginController', () => {
         expect(request).to.deep.equal({ method: 'GET', path: '/items/abc', route: '/items/:itemId', params: { itemId: 'abc' }, query: { full: '1' }, body: {}, headers: { 'x-event': 'test' } })
       })
 
+      it("should not pass the caller's credentials to the plugin", async () => {
+        const res = makeRes()
+        res.type = sinon.spy(() => res)
+        const headers = { authorization: 'Bearer secret', cookie: 'c=1', 'x-refresh-token': 'refresh', 'proxy-authorization': 'Basic x', 'x-event': 'test' }
+        await PluginController.handleRoute(makeRouteReq(user, 'GET', '/items/abc', { headers, query: { token: 'api-key', full: '1' } }), res)
+        expect(res.statusCode).to.equal(200)
+        const [, request] = hooks.onRequest.firstCall.args
+        expect(request.query).to.deep.equal({ full: '1' })
+        expect(request.headers).to.deep.equal({ 'x-event': 'test' })
+      })
+
       it('should 404 for unknown routes and 403 for routes the user cannot call', async () => {
         let res = makeRes()
         await PluginController.handleRoute(makeRouteReq(user, 'GET', '/nope'), res)

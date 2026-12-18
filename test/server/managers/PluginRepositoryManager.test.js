@@ -1,6 +1,8 @@
 const { expect } = require('chai')
 const { Sequelize } = require('sequelize')
 const sinon = require('sinon')
+const { Readable } = require('stream')
+const axios = require('axios')
 const os = require('os')
 const http = require('http')
 const crypto = require('crypto')
@@ -55,6 +57,46 @@ function pluginManifest(overrides = {}) {
 }
 
 describe('PluginRepositoryManager', () => {
+  describe('downloadFile', () => {
+    let tempDir
+    beforeEach(async () => {
+      tempDir = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-plugin-download-test-'))
+    })
+    afterEach(async () => {
+      sinon.restore()
+      await fs.rm(tempDir, { recursive: true, force: true })
+    })
+
+    /** A response from axios that ended at finalUrl after redirects */
+    const stubResponse = (finalUrl) => {
+      const data = Readable.from([Buffer.from('zip bytes')])
+      sinon.stub(axios, 'get').resolves({ data, request: { res: { responseUrl: finalUrl } } })
+      return data
+    }
+
+    it('should refuse a https link that redirected to http, before saving anything', async () => {
+      const data = stubResponse('http://example.com/plugin.zip')
+      const filePath = Path.join(tempDir, 'plugin.zip')
+      const error = await PluginRepositoryManager.downloadFile('https://example.com/plugin.zip', filePath).catch((e) => e)
+      expect(error).to.be.instanceOf(Error)
+      expect(error.message).to.equal('The download redirected from https to http')
+      expect(data.destroyed).to.be.true
+      await fs.access(filePath).then(
+        () => expect.fail('the file was saved'),
+        () => {}
+      )
+    })
+
+    it('should download https links that stay on https, and http links', async () => {
+      stubResponse('https://cdn.example.com/plugin.zip')
+      const filePath = Path.join(tempDir, 'a.zip')
+      expect(await PluginRepositoryManager.downloadFile('https://example.com/plugin.zip', filePath)).to.equal(sha256(Buffer.from('zip bytes')))
+      sinon.restore()
+      stubResponse('http://example.com/plugin.zip')
+      expect(await PluginRepositoryManager.downloadFile('http://example.com/plugin.zip', Path.join(tempDir, 'b.zip'))).to.equal(sha256(Buffer.from('zip bytes')))
+    })
+  })
+
   describe('validateRepositoryUrl', () => {
     it('should accept http(s) urls without credentials and drop the fragment', () => {
       expect(validateRepositoryUrl('https://example.com/plugins.json#top')).to.deep.equal({ url: 'https://example.com/plugins.json' })

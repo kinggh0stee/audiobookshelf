@@ -24,6 +24,9 @@ const fs = require('../libs/fsExtra')
  * @param {Error & { status?: number }} error
  * @param {string} action for the log
  */
+/** Headers with the caller's credentials, which plugin routes do not get */
+const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'x-refresh-token', 'proxy-authorization'])
+
 function sendError(res, error, action) {
   if (error instanceof PluginManager.PluginError) {
     return res.status(error.status).send(error.message)
@@ -378,19 +381,22 @@ class PluginController {
       return res.sendStatus(403)
     }
 
+    // Plugins never see the caller's credentials: the server also accepts a token in the query
     /** @type {Object<string, string>} */
     const headers = {}
     for (const [name, value] of Object.entries(req.headers)) {
-      if (name === 'authorization' || name === 'cookie' || typeof value !== 'string') continue
+      if (CREDENTIAL_HEADERS.has(name) || typeof value !== 'string') continue
       headers[name] = value
     }
+    const query = JSON.parse(JSON.stringify(req.query || {}))
+    delete query.token
     /** @type {import('../managers/PluginManager').PluginRouteRequest} */
     const request = {
       method: req.method,
       path,
       route: route.path,
       params,
-      query: JSON.parse(JSON.stringify(req.query || {})),
+      query,
       body: req.body === undefined ? null : JSON.parse(JSON.stringify(req.body)),
       headers
     }
