@@ -161,4 +161,35 @@ describe('<PluginsInstalledRow />', () => {
     mountRow({ id: null, status: 'failed', error: 'manifest.json is missing', permissions: null })
     cy.get('[data-permission]').should('not.exist')
   })
+
+  describe('signature', () => {
+    const keyA = { publicKey: 'A'.repeat(43) + '=', keyId: 'aaaa bbbb cccc dddd' }
+    const keyB = { publicKey: 'B'.repeat(43) + '=', keyId: 'eeee ffff 0000 1111' }
+    const trustedKeys = [{ publicKey: keyA.publicKey, keyId: keyA.keyId, name: 'Jane Doe', addedAt: 1 }]
+
+    it('shows who signed the plugin, by name when the key is trusted', () => {
+      mountRow({ signature: { status: 'valid', ...keyA, error: null }, signingKey: keyA }, { trustedKeys })
+      cy.contains('Signed by Jane Doe (key aaaa bbbb cccc dddd)').should('have.class', 'text-success')
+      cy.contains('Earlier versions').should('not.exist')
+    })
+
+    it('shows the key id of a key that is not trusted', () => {
+      mountRow({ signature: { status: 'valid', ...keyB, error: null }, signingKey: keyB }, { trustedKeys })
+      cy.contains('Signed with key eeee ffff 0000 1111').should('not.have.class', 'text-success')
+    })
+
+    it('shows unsigned and invalid signatures, and the key the approved version was signed with', () => {
+      mountRow({ status: 'awaitingApproval', signature: { status: 'unsigned', publicKey: null, keyId: null, error: null }, signingKey: keyA }, { trustedKeys })
+      cy.contains('Not signed').should('exist')
+      cy.contains('Earlier versions: Signed by Jane Doe (key aaaa bbbb cccc dddd). New versions need the same key or a trusted key.').should('have.class', 'text-warning')
+
+      mountRow({ status: 'awaitingApproval', signature: { status: 'invalid', ...keyB, error: 'The files changed' }, signingKey: null })
+      cy.contains('Invalid signature: The files changed').should('have.class', 'text-error')
+    })
+
+    it('shows nothing for development plugins', () => {
+      mountRow({ isDev: true, signature: null, signingKey: null })
+      cy.contains('signed', { matchCase: false }).should('not.exist')
+    })
+  })
 })

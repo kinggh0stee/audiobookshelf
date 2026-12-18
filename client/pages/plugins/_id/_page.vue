@@ -84,7 +84,7 @@ export default {
     async loadPage() {
       this.loading = true
       try {
-        const data = await this.$axios.$get(this.apiPath, { params: { language: this.$languageCodes.current } })
+        const data = await this.$axios.$get(this.apiPath, { params: { lang: this.$languageCodes.current } })
         this.page = data.page
         this.pluginName = data.plugin?.name || null
         this.content = data.content
@@ -104,7 +104,7 @@ export default {
       if (this.processing) return
       this.processing = { action, rowId }
       try {
-        const data = await this.$axios.$post(`${this.apiPath}/action`, { action, rowId, values, language: this.$languageCodes.current })
+        const data = await this.$axios.$post(`${this.apiPath}/action`, { action, rowId, values, lang: this.$languageCodes.current })
         this.$toast.success(data?.message || this.$strings.ToastPluginActionSuccess)
         // The action can change what the page shows
         await this.loadPage()

@@ -52,6 +52,8 @@ function typeCheck(fileNames) {
 const makeTempDir = async (prefix) => fs.realpath(await fs.mkdtemp(Path.join(os.tmpdir(), prefix)))
 
 /**
+ * Run node. Tests run with --test-reporter=tap: from Node 23 the test runner prints its spec report by default, also when not on a terminal.
+ *
  * @param {string} file
  * @param {string[]} args
  * @param {Object} options
@@ -155,7 +157,7 @@ export const buttonStyles: Record<NonNullable<Abs.PageAction['style']>, true> = 
     const baseManifest = () => ({ id: '4f0e7e0c-5b52-4c38-9a5f-2b8a1f0d6c11', name: 'Test', version: '1.0.0', apiVersion: 1 })
 
     it('should accept the manifests of the starter and example plugins', async () => {
-      const folders = (await fs.readdir(DOCS_PATH, { withFileTypes: true })).filter((entry) => entry.isDirectory() && entry.name !== 'sdk')
+      const folders = (await fs.readdir(DOCS_PATH, { withFileTypes: true })).filter((entry) => entry.isDirectory() && !['sdk', 'app-client'].includes(entry.name))
       expect(folders.map((folder) => folder.name)).to.include.members(['starter-plugin', 'example-plugin', 'example-metadata-provider', 'example-discord-notifications', 'example-progress-webhook'])
       for (const folder of folders) {
         const manifest = JSON.parse(await fs.readFile(Path.join(DOCS_PATH, folder.name, 'manifest.json'), 'utf8'))
@@ -522,7 +524,7 @@ module.exports.onUserConfigSave = async (context, values) => ({ message: (contex
     for (const example of ['starter-plugin', 'example-discord-notifications', 'example-progress-webhook']) {
       it(`should pass the tests of ${example}`, async function () {
         this.timeout(60000)
-        const result = await runNode('--test', [], { cwd: Path.join(DOCS_PATH, example) })
+        const result = await runNode('--test-reporter=tap', ['--test'], { cwd: Path.join(DOCS_PATH, example) })
         expect(result.code, result.stdout + result.stderr).to.equal(0)
         expect(result.stdout)
           .to.match(/# fail 0/)
@@ -574,7 +576,7 @@ module.exports.onUserConfigSave = async (context, values) => ({ message: (contex
       expect(await fs.readFile(Path.join(pluginPath, 'test/plugin.test.js'), 'utf8')).to.include("require('../sdk/plugin-test-kit')")
       expect(typeCheck([Path.join(pluginPath, 'index.js'), Path.join(pluginPath, 'test/plugin.test.js')])).to.deep.equal([])
 
-      const tests = await runNode('--test', [], { cwd: pluginPath })
+      const tests = await runNode('--test-reporter=tap', ['--test'], { cwd: pluginPath })
       expect(tests.code, tests.stdout + tests.stderr).to.equal(0)
       expect(tests.stdout).to.match(/# pass 2/)
 

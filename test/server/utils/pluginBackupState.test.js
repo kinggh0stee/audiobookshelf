@@ -4,7 +4,7 @@ const sinon = require('sinon')
 
 const Database = require('../../../server/Database')
 const Logger = require('../../../server/Logger')
-const { readPluginBackupState, restorePluginBackupState, REPOSITORIES_SETTINGS_KEY } = require('../../../server/utils/pluginBackupState')
+const { readPluginBackupState, restorePluginBackupState, REPOSITORIES_SETTINGS_KEY, SIGNING_SETTINGS_KEY } = require('../../../server/utils/pluginBackupState')
 
 const PLUGIN_A = '6f1d3a0e-2f6c-4b9a-9d1e-0c5a6b7c8d9e'
 const PLUGIN_B = '0b2c4d6e-8f0a-4c2e-9a4b-6c8d0e2f4a6b'
@@ -51,6 +51,30 @@ describe('pluginBackupState', () => {
     expect(row.config).to.deep.equal({ webhookUrl: 'https://a.example.com' })
     const setting = await Database.models.setting.findByPk(REPOSITORIES_SETTINGS_KEY)
     expect(setting.value).to.deep.equal(trusted)
+  })
+
+  it('should keep signing keys and signing settings from before the restore', async () => {
+    const signing = { id: SIGNING_SETTINGS_KEY, requireSignatures: true, trustedKeys: [] }
+    await replaceContents([{ id: PLUGIN_A, name: 'A', version: '1.0.0', approvedHash: 'hash-a', isEnabled: true, signingKey: 'key-a' }], null)
+    await Database.models.setting.create({ key: SIGNING_SETTINGS_KEY, value: signing })
+    const state = await readPluginBackupState()
+
+    // The backup turns off required signatures, trusts its own key and changes the plugin's key
+    await replaceContents([{ id: PLUGIN_A, name: 'A', version: '1.0.0', approvedHash: 'hash-a', isEnabled: true, signingKey: 'key-evil' }], null)
+    await Database.models.setting.upsert({ key: SIGNING_SETTINGS_KEY, value: { id: SIGNING_SETTINGS_KEY, requireSignatures: false, trustedKeys: [{ publicKey: 'key-evil', name: 'Evil', addedAt: 1 }] } })
+    await restorePluginBackupState(state)
+
+    expect((await Database.pluginModel.findByPk(PLUGIN_A)).signingKey).to.equal('key-a')
+    expect((await Database.models.setting.findByPk(SIGNING_SETTINGS_KEY)).value).to.deep.equal(signing)
+
+    // Settings that did not exist before the restore are removed
+    const empty = await readPluginBackupState()
+    await Database.models.setting.destroy({ where: { key: SIGNING_SETTINGS_KEY } })
+    const before = await readPluginBackupState()
+    await Database.models.setting.create({ key: SIGNING_SETTINGS_KEY, value: { id: SIGNING_SETTINGS_KEY, requireSignatures: false, trustedKeys: [] } })
+    await restorePluginBackupState(before)
+    expect(await Database.models.setting.findByPk(SIGNING_SETTINGS_KEY)).to.equal(null)
+    expect(empty.settings.get(SIGNING_SETTINGS_KEY)).to.deep.equal(signing)
   })
 
   it('should not approve or enable plugins that were not in the database before', async () => {

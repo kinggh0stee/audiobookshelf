@@ -28,7 +28,7 @@
         </div>
         <p v-else-if="!plugins.length && !loadError" class="text-center text-gray-300 py-8">{{ $strings.MessageNoPlugins }}</p>
         <div v-else class="mt-4">
-          <plugins-installed-row v-for="plugin in plugins" :key="plugin.path" :plugin="plugin" :update="getUpdate(plugin)" :can-manage="isRoot" :processing="processingAction(plugin.path)" :disabled="isBusy" @update="updateClick" @enable="enableClick" @reload="reloadClick" @disable="disableClick" @uninstall="uninstallClick" />
+          <plugins-installed-row v-for="plugin in plugins" :key="plugin.path" :plugin="plugin" :update="getUpdate(plugin)" :trusted-keys="trustedKeys" :can-manage="isRoot" :processing="processingAction(plugin.path)" :disabled="isBusy" @update="updateClick" @enable="enableClick" @reload="reloadClick" @disable="disableClick" @uninstall="uninstallClick" />
         </div>
         <plugins-manual-install v-if="isRoot && !loadError" :disabled="isBusy && !stagingPlugin" @loading="stagingPlugin = $event" @staged="stagedClick" />
       </div>
@@ -53,8 +53,16 @@
         </div>
         <p v-else-if="!filteredCatalogPlugins.length" class="text-center text-gray-300 py-8">{{ $strings.MessageNoPluginsFound }}</p>
         <div v-else>
-          <plugins-catalog-row v-for="plugin in filteredCatalogPlugins" :key="`${plugin.repositoryId}/${plugin.id}`" :plugin="plugin" :repository-name="getRepositoryName(plugin.repositoryId)" :can-manage="isRoot" :processing="processingAction(catalogKey(plugin)) === 'install'" :disabled="isBusy" @install="installClick" />
+          <plugins-catalog-row v-for="plugin in filteredCatalogPlugins" :key="`${plugin.repositoryId}/${plugin.id}`" :plugin="plugin" :repository-name="getRepositoryName(plugin.repositoryId)" :trusted-keys="trustedKeys" :can-manage="isRoot" :processing="processingAction(catalogKey(plugin)) === 'install'" :disabled="isBusy" @install="installClick" />
         </div>
+      </div>
+
+      <!-- Signatures -->
+      <div v-else-if="tab === 'signing'">
+        <div v-if="!signing" class="flex justify-center py-8">
+          <ui-loading-indicator />
+        </div>
+        <plugins-signing-settings v-else :settings="signing" :can-manage="isRoot" :disabled="isBusy" @updated="signingUpdated" />
       </div>
 
       <!-- Plugin repositories -->
@@ -101,8 +109,9 @@
 
 <script>
 import { describePermissions } from '@/plugins/pluginPermissions'
+import { describeSignature, describeSigningKey } from '@/plugins/pluginSigning'
 
-const TABS = ['installed', 'available', 'repositories']
+const TABS = ['installed', 'available', 'repositories', 'signing']
 
 export default {
   asyncData({ store, redirect }) {
@@ -123,6 +132,8 @@ export default {
       plugins: [],
       loadingCatalog: false,
       catalog: null,
+      /** Signing settings, null until loaded */
+      signing: null,
       search: '',
       newRepositoryUrl: '',
       addingRepository: false,
@@ -137,6 +148,10 @@ export default {
   watch: {
     tab(tab) {
       if (this.$route.query.tab !== tab) this.$router.replace({ query: { ...this.$route.query, tab } })
+    },
+    '$route.query.tab'(tab) {
+      // Back and forward in the browser, and links to a tab
+      if (TABS.includes(tab) && tab !== this.tab) this.tab = tab
     }
   },
   computed: {
@@ -150,8 +165,12 @@ export default {
       return [
         { value: 'installed', text: `${this.$strings.LabelPluginsInstalled} (${this.plugins.length})` },
         { value: 'available', text: this.$strings.LabelPluginsAvailable },
-        { value: 'repositories', text: this.$strings.LabelPluginRepositories }
+        { value: 'repositories', text: this.$strings.LabelPluginRepositories },
+        { value: 'signing', text: this.$strings.LabelPluginSigning }
       ]
+    },
+    trustedKeys() {
+      return this.signing?.trustedKeys || []
     },
     repositories() {
       return this.catalog?.repositories || []
@@ -234,8 +253,27 @@ export default {
         this.loadingCatalog = false
       }
     },
+    async loadSigning() {
+      try {
+        this.signing = await this.$axios.$get('/api/plugins/signing')
+      } catch (error) {
+        console.error('Failed to load plugin signing settings', error)
+        if (!this.signing) this.signing = { requireSignatures: false, trustedKeys: [] }
+      }
+    },
+    signingUpdated(signing) {
+      this.signing = signing
+    },
+    /**
+     * @param {Object|null} signature
+     * @returns {string} the signature as a sentence for confirm prompts, or an empty string
+     */
+    signatureSentence(signature) {
+      const info = describeSignature(signature, this.trustedKeys, this)
+      return info ? ` ${info.text}.` : ''
+    },
     refresh() {
-      return Promise.all([this.loadPlugins(), this.loadCatalog()])
+      return Promise.all([this.loadPlugins(), this.loadCatalog(), this.loadSigning()])
     },
     /**
      * Run a change and load the plugins again
@@ -271,7 +309,7 @@ export default {
       if (plugin.status === 'awaitingApproval') {
         const message = this.$getString(plugin.wasApproved ? 'MessageConfirmEnableChangedPlugin' : 'MessageConfirmEnablePlugin', [plugin.name])
         const confirmed = await this.confirm({
-          message: `${message} ${describePermissions(plugin.permissions, plugin.manifest?.config?.formFields, this)}`,
+          message: `${message} ${describePermissions(plugin.permissions, plugin.manifest?.config?.formFields, this)}${this.signatureSentence(plugin.signature)}`,
           yesButtonText: this.$strings.ButtonApproveAndEnable
         })
         if (!confirmed) return
@@ -328,8 +366,10 @@ export default {
       // The permissions shown here are approved with the install. A plugin that needs more waits for approval.
       const permissions = catalogPlugin.releases.find((release) => release.version === version)?.permissions || null
       const message = installed ? this.$getString('MessageConfirmUpdatePlugin', [catalogPlugin.name, installed.version, version]) : this.$getString('MessageConfirmInstallPlugin', [catalogPlugin.name, version, this.getRepositoryName(catalogPlugin.repositoryId)])
+      // The server refuses releases that are not signed with the key the repository lists
+      const signingKey = catalogPlugin.signingKey ? ` ${describeSigningKey(catalogPlugin.signingKey, this.trustedKeys, this)}.` : ''
       const confirmed = await this.confirm({
-        message: `${message} ${describePermissions(permissions, [], this)}`,
+        message: `${message} ${describePermissions(permissions, [], this)}${signingKey}`,
         yesButtonText: buttonText
       })
       if (!confirmed) return
@@ -345,6 +385,13 @@ export default {
      * @param {Object} staged from POST /api/plugins/install/url or /upload
      */
     async stagedClick(staged) {
+      const stagedPath = `/api/plugins/install/staged/${encodeURIComponent(staged.id)}`
+      if (staged.signatureRefusal) {
+        // The server would refuse to install it, e.g. the installed version was signed and this one is not
+        this.$toast.error(staged.signatureRefusal)
+        this.$axios.$delete(stagedPath).catch(() => {})
+        return
+      }
       const installed = staged.installed
       let message = ''
       if (installed) message = this.$getString('MessageConfirmUpdatePlugin', [staged.name, installed.version, staged.version])
@@ -352,10 +399,9 @@ export default {
       else message = this.$getString('MessageConfirmInstallPluginFromFile', [staged.name, staged.version, staged.origin.filename])
       if (staged.isInsecure) message += ` ${this.$strings.MessagePluginDownloadInsecure}`
       const confirmed = await this.confirm({
-        message: `${message} ${describePermissions(staged.permissions, staged.configFormFields, this)}`,
+        message: `${message} ${describePermissions(staged.permissions, staged.configFormFields, this)}${this.signatureSentence(staged.signature)}`,
         yesButtonText: installed ? this.$strings.ButtonUpdate : this.$strings.ButtonInstall
       })
-      const stagedPath = `/api/plugins/install/staged/${encodeURIComponent(staged.id)}`
       if (!confirmed) {
         // The server removes it after a while anyway
         this.$axios.$delete(stagedPath).catch(() => {})

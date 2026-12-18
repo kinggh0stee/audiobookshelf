@@ -144,4 +144,16 @@ describe('<PluginsCatalogRow />', () => {
     cy.get('[data-permission]').should('not.exist')
     cy.contains('The repository does not list the permissions of this version').should('exist')
   })
+
+  it('shows the key the repository lists, by name when it is trusted', () => {
+    const signingKey = { publicKey: 'A'.repeat(43) + '=', keyId: 'aaaa bbbb cccc dddd' }
+    mountRow({ signingKey })
+    cy.contains('Signed with key aaaa bbbb cccc dddd').should('exist')
+
+    mountRow({ signingKey }, { trustedKeys: [{ publicKey: signingKey.publicKey, keyId: signingKey.keyId, name: 'Jane Doe', addedAt: 1 }] })
+    cy.contains('Signed by Jane Doe (key aaaa bbbb cccc dddd)').should('have.class', 'text-success')
+
+    mountRow({ signingKey: null })
+    cy.contains('Signed').should('not.exist')
+  })
 })

@@ -1,6 +1,6 @@
 {
   "name": "Example Plugins",
-  "description": "An example plugin repository index. Replace the sha256 values with the sha256 of your zips.",
+  "description": "An example plugin repository index. Replace the sha256 values with the sha256 of your zips, and publicKey with your signing key.",
   "plugins": [
     {
       "id": "4f0e7e0c-5b52-4c38-9a5f-2b8a1f0d6c11",
@@ -9,6 +9,7 @@
       "description": "Lets users report problems with an item and can notify a webhook when someone finishes an item.",
       "repositoryUrl": "https://github.com/you/abs-example-plugin",
       "documentationUrl": "https://github.com/you/abs-example-plugin#readme",
+      "publicKey": "1PoO/xa9UZPedDVc0R3E981sSWehQzsIPKAEZqcG1Q8=",
       "releases": [
         {
           "version": "1.0.0",

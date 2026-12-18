@@ -13,6 +13,8 @@ const archiver = require('../../../server/libs/archiver')
 const PluginManager = require('../../../server/managers/PluginManager')
 const PluginRepositoryManager = require('../../../server/managers/PluginRepositoryManager')
 const PluginInstallManager = require('../../../server/managers/PluginInstallManager')
+const { getKeyId } = require('../../../server/utils/pluginSignature')
+const { makeSigningKey, signFiles } = require('./pluginSigningTestUtils')
 const { validateDownloadUrl, cleanFilename, MAX_STAGED } = PluginInstallManager
 
 const PLUGIN_ID = '4b8f6a2e-6c1d-4f5e-9b3a-2d7c8e9f0a1b'
@@ -347,6 +349,25 @@ describe('PluginInstallManager', () => {
       expect(await countInits()).to.equal(2)
       expect((await Database.pluginModel.findByPk(PLUGIN_ID)).source).to.include({ type: 'url', version: '2.0.0' })
       expect(await readPluginsFolder()).to.deep.equal([PLUGIN_ID])
+    })
+
+    it('should show the signature of a staged plugin, and whether its signature would be refused', async () => {
+      const key = makeSigningKey()
+      let zip = await serveZip('/signed.zip', await signFiles(pluginFiles({}, 'p/'), key.privateKey, 'p/'))
+      let json = PluginInstallManager.toStagedJSON(await PluginInstallManager.stageFromUrl(zip.url))
+      expect(json.signature).to.deep.equal({ status: 'valid', publicKey: key.publicKey, keyId: getKeyId(key.publicKey), error: null })
+      expect(json.signatureRefusal).to.be.null
+      await PluginInstallManager.installStaged(json.id)
+      expect((await Database.pluginModel.findByPk(PLUGIN_ID)).signingKey).to.equal(key.publicKey)
+
+      // The installed version was signed, so an unsigned update is refused, before and when installing
+      zip = await serveZip('/unsigned.zip', pluginFiles({ version: '2.0.0' }))
+      json = PluginInstallManager.toStagedJSON(await PluginInstallManager.stageFromUrl(zip.url))
+      expect(json.signature.status).to.equal('unsigned')
+      expect(json.signatureRefusal).to.match(/this version is not signed/)
+      const error = await PluginInstallManager.installStaged(json.id).catch((e) => e)
+      expect(error.status).to.equal(400)
+      expect(PluginManager.getPlugin(PLUGIN_ID).manifest.version).to.equal('1.0.0')
     })
 
     it('should answer 404 for unknown staged plugins and ones whose folder was removed', async () => {

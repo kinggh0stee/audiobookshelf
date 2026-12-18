@@ -15,6 +15,11 @@
       <p v-else-if="plugin.status === 'restarting' && plugin.error" class="text-sm text-warning pt-1 break-words whitespace-pre-line">{{ plugin.error }}</p>
       <p v-if="plugin.status === 'awaitingApproval'" class="text-sm text-warning pt-1">{{ plugin.wasApproved ? $strings.MessagePluginFilesChanged : $strings.MessagePluginNeedsApproval }}</p>
       <plugins-permissions v-if="plugin.permissions" class="pt-1" :permissions="plugin.permissions" :config-fields="configFields" />
+      <p v-if="signatureInfo" class="flex items-center text-sm pt-1 break-words" :class="signatureClass">
+        <span class="material-symbols text-base mr-1">{{ signatureInfo.icon }}</span
+        >{{ signatureInfo.text }}
+      </p>
+      <p v-if="pinnedKeyText" class="text-sm text-warning pt-1">{{ pinnedKeyText }}</p>
       <p class="text-xs text-gray-400 pt-1">{{ sourceText }}</p>
       <p class="text-xs text-gray-400 pt-0.5 font-mono break-all">{{ plugin.path }}</p>
       <div v-if="actions.length" class="flex flex-wrap gap-2 pt-2">
@@ -26,6 +31,8 @@
 </template>
 
 <script>
+import { describeSignature, describeSigningKey, SIGNATURE_TONE_CLASSES } from '@/plugins/pluginSigning'
+
 /**
  * An installed plugin on the plugins page.
  * Emits update, enable, reload, disable and uninstall with the plugin.
@@ -42,6 +49,11 @@ export default {
       type: Object,
       default: null
     },
+    /** Publisher keys the root user trusts, from GET /api/plugins/signing */
+    trustedKeys: {
+      type: Array,
+      default: () => []
+    },
     /** Lifecycle actions are root only */
     canManage: Boolean,
     /** Name of the action in progress for this plugin */
@@ -54,6 +66,18 @@ export default {
   computed: {
     status() {
       return this.plugin.status
+    },
+    signatureInfo() {
+      return describeSignature(this.plugin.signature, this.trustedKeys, this)
+    },
+    signatureClass() {
+      return SIGNATURE_TONE_CLASSES[this.signatureInfo.tone]
+    },
+    /** The installed files are not signed with the key that signed the approved version */
+    pinnedKeyText() {
+      const pinned = this.plugin.signingKey
+      if (!pinned || this.plugin.signature?.publicKey === pinned.publicKey) return null
+      return this.$getString('MessagePluginPinnedKey', [describeSigningKey(pinned, this.trustedKeys, this)])
     },
     settingsPath() {
       // Settings are stored in the plugin's database record, which exists once it was enabled

@@ -6,6 +6,8 @@ const fs = require('../libs/fsExtra')
 const HASH_MAX_FILES = 20000
 /** A plugin folder bigger than this cannot be approved */
 const HASH_MAX_BYTES = 512 * 1024 * 1024
+/** File at the top of a plugin folder with the author's signature, see utils/pluginSignature */
+const SIGNATURE_FILENAME = 'signature.json'
 
 /**
  * @param {string} filePath
@@ -36,7 +38,22 @@ function hashFile(filePath) {
  * @returns {Promise<string>} hex hash
  * @throws when the folder has too many files, is too big or cannot be read
  */
-async function hashPluginFolder(folderPath, { maxFiles = HASH_MAX_FILES, maxBytes = HASH_MAX_BYTES } = {}) {
+async function hashPluginFolder(folderPath, options = {}) {
+  return (await hashPluginFolderWithContent(folderPath, options)).hash
+}
+
+/**
+ * The hash of hashPluginFolder, and the same hash without the signature file at the top of the folder.
+ * Plugin authors sign the second one, see utils/pluginSignature.
+ *
+ * @param {string} folderPath
+ * @param {Object} [options]
+ * @param {number} [options.maxFiles]
+ * @param {number} [options.maxBytes]
+ * @returns {Promise<{ hash: string, contentHash: string, hasSignatureFile: boolean }>} hex hashes
+ * @throws when the folder has too many files, is too big or cannot be read
+ */
+async function hashPluginFolderWithContent(folderPath, { maxFiles = HASH_MAX_FILES, maxBytes = HASH_MAX_BYTES } = {}) {
   /** @type {{ relPath: string, absPath: string }[]} */
   const files = []
   let totalBytes = 0
@@ -75,10 +92,15 @@ async function hashPluginFolder(folderPath, { maxFiles = HASH_MAX_FILES, maxByte
   await walk(folderPath, '')
 
   const folderHash = crypto.createHash('sha256')
+  const contentHash = crypto.createHash('sha256')
+  let hasSignatureFile = false
   for (const file of files) {
-    folderHash.update(`${file.relPath}\0${await hashFile(file.absPath)}\n`)
+    const line = `${file.relPath}\0${await hashFile(file.absPath)}\n`
+    folderHash.update(line)
+    if (file.relPath === SIGNATURE_FILENAME) hasSignatureFile = true
+    else contentHash.update(line)
   }
-  return folderHash.digest('hex')
+  return { hash: folderHash.digest('hex'), contentHash: contentHash.digest('hex'), hasSignatureFile }
 }
 
 /**
@@ -96,6 +118,8 @@ function clearRequireCache(folderPaths) {
 }
 
 module.exports = {
+  SIGNATURE_FILENAME,
+  hashPluginFolderWithContent,
   HASH_MAX_FILES,
   HASH_MAX_BYTES,
   hashFile,
