@@ -31,7 +31,7 @@ describe('Migration v2.40.0-create-plugins-table', () => {
 
       expect(await queryInterface.tableExists('plugins')).to.be.true
       const columns = await queryInterface.describeTable('plugins')
-      expect(Object.keys(columns)).to.have.members(['id', 'name', 'version', 'config', 'extraData', 'isEnabled', 'approvedHash', 'source', 'jobState', 'createdAt', 'updatedAt'])
+      expect(Object.keys(columns)).to.have.members(['id', 'name', 'version', 'config', 'extraData', 'isEnabled', 'approvedHash', 'source', 'jobState', 'signingKey', 'createdAt', 'updatedAt'])
 
       Plugin.init(sequelize)
       expect(Object.keys(columns)).to.have.members(Object.keys(Plugin.getAttributes()))
@@ -62,7 +62,7 @@ describe('Migration v2.40.0-create-plugins-table', () => {
       await up({ context: { queryInterface, logger } })
 
       const columns = await queryInterface.describeTable('plugins')
-      expect(Object.keys(columns)).to.include.members(['isEnabled', 'approvedHash', 'source', 'jobState'])
+      expect(Object.keys(columns)).to.include.members(['isEnabled', 'approvedHash', 'source', 'jobState', 'signingKey'])
       Plugin.init(sequelize)
       const plugin = await Plugin.findByPk('e6205690-916c-4add-9a2b-2548266996ef')
       expect(plugin.isEnabled).to.be.false
@@ -78,7 +78,7 @@ describe('Migration v2.40.0-create-plugins-table', () => {
         updatedAt: { type: DataTypes.DATE, allowNull: false }
       })
       Plugin.init(sequelize)
-      expect(await Plugin.addMissingColumns()).to.have.members(['version', 'config', 'extraData', 'isEnabled', 'approvedHash', 'source', 'jobState'])
+      expect(await Plugin.addMissingColumns()).to.have.members(['version', 'config', 'extraData', 'isEnabled', 'approvedHash', 'source', 'jobState', 'signingKey'])
       expect(await Plugin.addMissingColumns()).to.deep.equal([])
     })
 

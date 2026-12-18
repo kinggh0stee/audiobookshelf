@@ -13,7 +13,9 @@ const ServerEvents = require('../../../server/ServerEvents')
 const SocketAuthority = require('../../../server/SocketAuthority')
 const cron = require('../../../server/libs/nodeCron')
 const PluginManager = require('../../../server/managers/PluginManager')
-const { hashPluginFolder } = require('../../../server/utils/pluginFiles')
+const PluginSigningManager = require('../../../server/managers/PluginSigningManager')
+const { hashPluginFolder, hashPluginFolderWithContent, SIGNATURE_FILENAME } = require('../../../server/utils/pluginFiles')
+const { signRelease, getKeyId } = require('../../../server/utils/pluginSignature')
 const { STORAGE_MAX_LENGTH } = require('../../../server/utils/pluginApi')
 
 // AbortSignal is a Node global that the lint config does not list
@@ -1213,6 +1215,140 @@ module.exports.onConfigSave = async (context, config) => {
       }
       const error = await PluginManager.installPluginFromFolder(folder, { source, checkExisting }).catch((e) => e)
       expect(error.message).to.equal('installed from elsewhere')
+    })
+
+    describe('signatures', () => {
+      const makeKey = () => {
+        const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519')
+        return { privateKey, publicKey: publicKey.export({ format: 'der', type: 'spki' }).subarray(12).toString('base64') }
+      }
+      async function signFolder(folder, privateKey) {
+        const manifest = JSON.parse(await fs.readFile(Path.join(folder, 'manifest.json'), 'utf8'))
+        const { contentHash } = await hashPluginFolderWithContent(folder)
+        await fs.writeFile(Path.join(folder, SIGNATURE_FILENAME), JSON.stringify(signRelease({ id: manifest.id, version: manifest.version, contentHash }, privateKey)))
+        return folder
+      }
+      const keyA = makeKey()
+      const keyB = makeKey()
+
+      it('should pin the key of a signed plugin and refuse updates that are not signed with it', async () => {
+        let folder = await signFolder(await writeInstallFolder(exampleManifest()), keyA.privateKey)
+        let { plugin } = await PluginManager.installPluginFromFolder(folder, { source, approvedPermissions: FULL_ACCESS })
+        expect(plugin.status).to.equal('running')
+        expect(plugin.signature).to.deep.include({ status: 'valid', publicKey: keyA.publicKey })
+        expect((await Database.pluginModel.findByPk(PLUGIN_ID)).signingKey).to.equal(keyA.publicKey)
+        expect(PluginManager.toJSONForAdmin(plugin).signingKey).to.deep.equal({ publicKey: keyA.publicKey, keyId: getKeyId(keyA.publicKey) })
+
+        folder = await writeInstallFolder(exampleManifest({ version: '2.0.0' }))
+        let error = await PluginManager.installPluginFromFolder(folder, { source }).catch((e) => e)
+        expect(error.status).to.equal(400)
+        expect(error.message).to.match(/this version is not signed/)
+
+        await signFolder(folder, keyB.privateKey)
+        error = await PluginManager.installPluginFromFolder(folder, { source }).catch((e) => e)
+        expect(error.message).to.match(/add it to the trusted keys/)
+        // Refused before anything changed
+        plugin = PluginManager.getPlugin(PLUGIN_ID)
+        expect(plugin.manifest.version).to.equal('1.0.0')
+        expect(plugin.status).to.equal('running')
+
+        await PluginSigningManager.addTrustedKey({ publicKey: keyB.publicKey, name: 'New key' })
+        ;({ plugin } = await PluginManager.installPluginFromFolder(folder, { source }))
+        expect(plugin.manifest.version).to.equal('2.0.0')
+        expect((await Database.pluginModel.findByPk(PLUGIN_ID)).signingKey).to.equal(keyB.publicKey)
+
+        folder = await signFolder(await writeInstallFolder(exampleManifest({ version: '3.0.0' })), keyB.privateKey)
+        ;({ plugin } = await PluginManager.installPluginFromFolder(folder, { source }))
+        expect(plugin.manifest.version).to.equal('3.0.0')
+
+        // Uninstalling without deleting the data keeps the key, deleting the data forgets it
+        await PluginManager.uninstallPlugin(PLUGIN_ID)
+        expect((await Database.pluginModel.findByPk(PLUGIN_ID)).signingKey).to.equal(keyB.publicKey)
+        folder = await writeInstallFolder(exampleManifest({ version: '4.0.0' }))
+        error = await PluginManager.installPluginFromFolder(folder, { source }).catch((e) => e)
+        expect(error.message).to.match(/this version is not signed/)
+        await PluginManager.installPluginFromFolder(await signFolder(folder, keyB.privateKey), { source })
+        await PluginManager.uninstallPlugin(PLUGIN_ID, { deleteData: true })
+        ;({ plugin } = await PluginManager.installPluginFromFolder(await writeInstallFolder(exampleManifest({ version: '5.0.0' })), { source, approvedPermissions: FULL_ACCESS }))
+        expect(plugin.status).to.equal('running')
+        expect(plugin.signature.status).to.equal('unsigned')
+      })
+
+      it('should refuse invalid signatures, and unsigned plugins when signatures are required', async () => {
+        let folder = await signFolder(await writeInstallFolder(exampleManifest()), keyA.privateKey)
+        await fs.writeFile(Path.join(folder, 'index.js'), `${TEST_PLUGIN_INDEX}\n// changed after signing`)
+        let error = await PluginManager.installPluginFromFolder(folder, { source }).catch((e) => e)
+        expect(error.message).to.match(/signature is not valid/)
+        expect(await Database.pluginModel.findByPk(PLUGIN_ID)).to.be.null
+
+        await PluginSigningManager.setRequireSignatures(true)
+        folder = await writeInstallFolder(exampleManifest())
+        error = await PluginManager.installPluginFromFolder(folder, { source }).catch((e) => e)
+        expect(error.message).to.match(/must be signed/)
+        await signFolder(folder, keyA.privateKey)
+        const { plugin } = await PluginManager.installPluginFromFolder(folder, { source, approvedPermissions: FULL_ACCESS })
+        expect(plugin.status).to.equal('running')
+      })
+
+      it('should refuse a release not signed with the key the repository lists', async () => {
+        const folder = await signFolder(await writeInstallFolder(exampleManifest()), keyB.privateKey)
+        const error = await PluginManager.installPluginFromFolder(folder, { source, expectedKey: keyA.publicKey }).catch((e) => e)
+        expect(error.message).to.match(/repository lists key/)
+        await signFolder(folder, keyA.privateKey)
+        const { plugin } = await PluginManager.installPluginFromFolder(folder, { source, approvedPermissions: FULL_ACCESS, expectedKey: keyA.publicKey })
+        expect(plugin.status).to.equal('running')
+      })
+
+      it('should apply the signing rules when changed files are approved', async () => {
+        const folder = await signFolder(await writeInstallFolder(exampleManifest()), keyA.privateKey)
+        await PluginManager.installPluginFromFolder(folder, { source, approvedPermissions: FULL_ACCESS })
+
+        // Someone copies unsigned files into the plugin folder
+        const pluginPath = Path.join(pluginsPath, PLUGIN_ID)
+        await fs.rm(Path.join(pluginPath, SIGNATURE_FILENAME))
+        let plugin = await PluginManager.reloadPlugin(PLUGIN_ID)
+        expect(plugin.status).to.equal('awaitingApproval')
+        expect(plugin.signature.status).to.equal('unsigned')
+        const error = await PluginManager.enablePlugin(PLUGIN_ID, { hash: plugin.hash }).catch((e) => e)
+        expect(error.status).to.equal(400)
+        expect(error.message).to.match(/this version is not signed/)
+
+        await signFolder(pluginPath, keyA.privateKey)
+        plugin = await PluginManager.reloadPlugin(PLUGIN_ID)
+        plugin = await PluginManager.enablePlugin(PLUGIN_ID, { hash: plugin.hash })
+        expect(plugin.status).to.equal('running')
+      })
+
+      it('should refuse files that change after their signature was checked, and keep the installed version', async () => {
+        await PluginManager.installPluginFromFolder(await signFolder(await writeInstallFolder(exampleManifest()), keyA.privateKey), { source, approvedPermissions: FULL_ACCESS })
+        const folder = await signFolder(await writeInstallFolder(exampleManifest({ version: '2.0.0' })), keyA.privateKey)
+        const checkSignature = PluginManager.checkSignature.bind(PluginManager)
+        sinon.stub(PluginManager, 'checkSignature').callsFake(async (...args) => {
+          await checkSignature(...args)
+          await fs.writeFile(Path.join(folder, 'index.js'), TEST_PLUGIN_INDEX + '\n// changed\n')
+        })
+        const error = await PluginManager.installPluginFromFolder(folder, { source }).catch((e) => e)
+        expect(error.status).to.equal(409)
+        expect(error.message).to.match(/changed while the plugin was installed/)
+        const plugin = PluginManager.getPlugin(PLUGIN_ID)
+        expect(plugin.manifest.version).to.equal('1.0.0')
+        expect(plugin.status).to.equal('running')
+      })
+
+      it('should not check the signatures of development plugins', async () => {
+        const devPath = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-dev-plugins-'))
+        try {
+          await PluginSigningManager.setRequireSignatures(true)
+          await writePlugin('dev', exampleManifest(), TEST_PLUGIN_INDEX, { approve: false, basePath: devPath })
+          await PluginManager.shutdown()
+          await PluginManager.init({ pluginsPath, devPluginsPath: devPath, enabled: true, watchDevPlugins: false })
+          const plugin = PluginManager.getPlugin(PLUGIN_ID)
+          expect(plugin.status).to.equal('running')
+          expect(plugin.signature).to.be.null
+        } finally {
+          await fs.rm(devPath, { recursive: true, force: true })
+        }
+      })
     })
   })
 
