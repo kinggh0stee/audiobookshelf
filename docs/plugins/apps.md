@@ -61,7 +61,7 @@ GET /api/plugins/extensions?lang=de
       "hasUserConfig": false,
       "strings": { "LabelReport": "Problem melden" },
       "extensions": [{ "name": "reportIssue", "target": "item.detail.actions", "label": "Report an issue", "labelKey": "LabelReport", "prompt": { "message": "…", "formFields": [] } }],
-      "pages": [{ "name": "reports", "label": "Issue reports", "labelKey": null, "icon": "flag" }]
+      "pages": [{ "name": "reports", "label": "Issue reports", "labelKey": null, "icon": "flag", "type": "blocks" }]
     }
   ],
   "capabilities": {
@@ -150,6 +150,8 @@ POST /api/plugins/:pluginId/pages/:pageName/action
 ```
 
 The response is `{ "message" }`. Load the page again afterwards: the action may have changed it. The [Pages](README.md#pages) section of the README describes each block type.
+
+Pages with `"type": "html"` are the plugin's own [HTML pages](README.md#html-pages). Their content is a single `{ "type": "frame", "url": "/plugin-frames/…" }` block: the URL, below the server's address, is the page's file, signed for the user for 12 hours. Showing it needs a web view that runs the page in a sandbox and answers its messages the way the web client does (`client/components/plugins/PageFrame.vue`), so most apps should open these pages in the web client instead.
 
 ## Forms
 

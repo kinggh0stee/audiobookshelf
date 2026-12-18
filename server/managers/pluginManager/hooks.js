@@ -1,8 +1,11 @@
+const Database = require('../../Database')
 const { validateFormValues, PANEL_EXTENSION_TARGETS, LANGUAGE_CODE_REGEX } = require('../../utils/pluginManifest')
 const { toPlainUser } = require('../../utils/pluginApi')
 const { PluginProcessError, PluginHookError } = require('../../utils/pluginProcess')
 const { getExtensionEntity } = require('../../utils/pluginEntities')
 const { normalizePanel, normalizePage, findPageAction } = require('../../utils/pluginResults')
+const { createFrameToken, verifyFrameToken, resolveUiFile, resolveSdkFile, FRAME_SDK_PREFIX } = require('../../utils/pluginFrames')
+const TokenManager = require('../../auth/TokenManager')
 const { isPlainObject, TimeoutError, PluginStoppedError, formatDuration, withTimeout } = require('./shared')
 
 /**
@@ -241,6 +244,12 @@ class PluginManagerHooks {
    * @returns {Promise<{ content: import('../../utils/pluginResults').PluginPageContent } | { error: string, status: number }>}
    */
   async getPageContent(plugin, page, user, { language = null } = {}) {
+    if (page.html) {
+      // An HTML page: the client shows the plugin's file in a sandboxed frame. onPage is not called.
+      const token = createFrameToken({ secret: TokenManager.TokenSecret, pluginId: plugin.manifest.id, pageName: page.name, userId: user.id })
+      const url = `/plugin-frames/${plugin.manifest.id}/${token}/${page.html}`
+      return { content: { title: null, blocks: [{ type: 'frame', url }] } }
+    }
     const request = { language: typeof language === 'string' && LANGUAGE_CODE_REGEX.test(language.toLowerCase()) ? language.toLowerCase() : null }
     const result = await this.runHook(plugin, 'onPage', await this.getUserContext(plugin, user), [page.name, request])
     if (!result.ok) {
@@ -290,6 +299,30 @@ class PluginManagerHooks {
     }
     this.logPlugin(plugin, 'info', `User "${user.username}" running action "${action}" on page "${page.name}" of plugin "${plugin.manifest.name}"`)
     return this.callHook(plugin, 'onPageAction', await this.getUserContext(plugin, user), [page.name, action, data])
+  }
+
+  /**
+   * A file of a plugin's HTML page, for GET /plugin-frames/:pluginId/:token/*.
+   * The token names the user and the page. The user must still be active and able to open the page,
+   * and the plugin must be running.
+   *
+   * @param {string} pluginId
+   * @param {string} token
+   * @param {string} filePath relative to the plugin's "ui" folder, or a file the server adds to frames, like "_abs/frame.js"
+   * @returns {Promise<{ path: string, contentType: string }|null>} null when not found or not allowed
+   */
+  async getFrameFile(pluginId, token, filePath) {
+    const plugin = this.getLoadedPlugin(pluginId)
+    if (!plugin) return null
+    const verified = verifyFrameToken({ secret: TokenManager.TokenSecret, pluginId: plugin.manifest.id, token })
+    if (!verified) return null
+    const page = plugin.manifest.pages.find((p) => p.name === verified.pageName)
+    if (!page?.html) return null
+    const user = await Database.userModel.getUserById(verified.userId)
+    if (!user?.isActive || !this.checkUserCanUsePage(user, page)) return null
+    if (typeof filePath !== 'string') return null
+    if (filePath.startsWith(FRAME_SDK_PREFIX)) return resolveSdkFile(global.appRoot, filePath)
+    return resolveUiFile(plugin.path, filePath)
   }
 }
 

@@ -1,0 +1,135 @@
+/*
+ * Styles for plugin HTML pages, matching the Audiobookshelf web app.
+ * A page loads it with <link rel="stylesheet" href="_abs/style.css">. Plugins can use their own styles instead.
+ */
+:root {
+  color-scheme: dark;
+  --abs-bg: #373838;
+  --abs-primary: #232323;
+  --abs-accent: #1ad691;
+  --abs-error: #ff5252;
+  --abs-info: #2196f3;
+  --abs-success: #4caf50;
+  --abs-warning: #fb8c00;
+  --abs-text: #f5f5f5;
+  --abs-muted: #9ca3af;
+  --abs-border: #555555;
+  --abs-radius: 6px;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--abs-text);
+  font-family: 'Source Sans Pro', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+h1,
+h2,
+h3 {
+  font-weight: 600;
+  line-height: 1.25;
+  margin: 1.25rem 0 0.5rem;
+}
+h1 {
+  font-size: 1.5rem;
+}
+h2 {
+  font-size: 1.125rem;
+}
+h3 {
+  font-size: 1rem;
+}
+p {
+  margin: 0.5rem 0;
+}
+a {
+  color: var(--abs-accent);
+}
+
+.abs-muted {
+  color: var(--abs-muted);
+}
+.abs-error {
+  color: var(--abs-error);
+}
+.abs-success {
+  color: var(--abs-success);
+}
+.abs-warning {
+  color: var(--abs-warning);
+}
+
+.abs-card {
+  background: var(--abs-primary);
+  border: 1px solid var(--abs-border);
+  border-radius: var(--abs-radius);
+  padding: 0.75rem 1rem;
+}
+
+.abs-btn,
+button {
+  font: inherit;
+  font-size: 0.875rem;
+  color: #fff;
+  background: var(--abs-primary);
+  border: 1px solid var(--abs-border);
+  border-radius: var(--abs-radius);
+  padding: 0.375rem 0.875rem;
+  cursor: pointer;
+}
+.abs-btn:hover,
+button:hover {
+  background: #2d2d2d;
+}
+.abs-btn:disabled,
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.abs-btn-success {
+  background: var(--abs-success);
+  border-color: var(--abs-success);
+}
+.abs-btn-error {
+  background: var(--abs-error);
+  border-color: var(--abs-error);
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  font-size: 0.875rem;
+  color: var(--abs-text);
+  background: var(--abs-primary);
+  border: 1px solid var(--abs-border);
+  border-radius: var(--abs-radius);
+  padding: 0.375rem 0.5rem;
+}
+input:focus,
+select:focus,
+textarea:focus {
+  outline: 2px solid var(--abs-accent);
+  outline-offset: -1px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+th,
+td {
+  text-align: left;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--abs-border);
+}
+th {
+  color: var(--abs-muted);
+  font-weight: 600;
+}

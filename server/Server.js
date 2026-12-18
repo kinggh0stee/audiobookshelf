@@ -40,6 +40,7 @@ const ApiCacheManager = require('./managers/ApiCacheManager')
 const BinaryManager = require('./managers/BinaryManager')
 const ShareManager = require('./managers/ShareManager')
 const PluginManager = require('./managers/PluginManager')
+const PluginController = require('./controllers/PluginController')
 const LibraryScanner = require('./scanner/LibraryScanner')
 
 //Import the main Passport and Express-Session library
@@ -347,6 +348,8 @@ class Server {
     router.use('/api', this.auth.ifAuthNeeded(this.authMiddleware.bind(this)), this.apiRouter.router)
     router.use('/hls', this.hlsRouter.router)
     router.use('/public', this.publicRouter.router)
+    // Files of plugins' HTML pages, for sandboxed frames. Authorized by a signed token in the URL, not a session.
+    router.get('/plugin-frames/:pluginId/:token/*', PluginController.serveFrameFile.bind(PluginController))
 
     // Static folder
     router.use(express.static(Path.join(global.appRoot, 'static')))
