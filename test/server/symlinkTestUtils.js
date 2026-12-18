@@ -14,4 +14,21 @@ function symlinkFolder(target, path) {
   return fs.symlink(target, path, 'junction')
 }
 
-module.exports = { symlinkFolder }
+/**
+ * Link a file. Windows has no junctions for files.
+ *
+ * @param {string} target
+ * @param {string} path
+ * @returns {Promise<boolean>} false when Windows refused the link, so the test can skip what needs it
+ */
+async function symlinkFile(target, path) {
+  try {
+    await fs.symlink(target, path, 'file')
+    return true
+  } catch (error) {
+    if (process.platform === 'win32' && error.code === 'EPERM') return false
+    throw error
+  }
+}
+
+module.exports = { symlinkFolder, symlinkFile }

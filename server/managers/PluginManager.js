@@ -8,7 +8,8 @@ const ServerEvents = require('../ServerEvents')
 const { version: serverVersion } = require('../../package.json')
 const { isSameOrSubPath } = require('../utils/fileUtils')
 const { validatePluginManifest, getDefaultFormValues, redactSecrets, EXTENSION_TARGETS, PANEL_EXTENSION_TARGETS, FORM_FIELD_TYPES } = require('../utils/pluginManifest')
-const { hashPluginFolder, clearRequireCache } = require('../utils/pluginFiles')
+const { hashPluginFolderWithContent, clearRequireCache } = require('../utils/pluginFiles')
+const { verifyPluginSignature, getKeyId } = require('../utils/pluginSignature')
 const { PluginError } = require('../utils/pluginError')
 const { PluginHookError } = require('../utils/pluginProcess')
 const { PluginLogs, formatLogArgs } = require('../utils/pluginLogs')
@@ -114,6 +115,8 @@ const CLIENT_FORMAT_VERSION = 1
  * @property {Set<string>} hooks names of the hooks index.js exports, while the plugin is starting or running
  * @property {import('../models/Plugin')|null} instance The plugin's db record
  * @property {string|null} hash Hash of the plugin files, compared with the approved hash
+ * @property {string|null} contentHash Hash of the plugin files without signature.json, which the author signs
+ * @property {import('../utils/pluginSignature').PluginSignature|null} signature The author's signature of the files. null for development plugins.
  * @property {PluginStatus} status
  * @property {string|null} error Why the plugin is not running
  * @property {(() => void)[]} subscriptions Unsubscribe functions of the plugin's server event handlers
@@ -478,6 +481,8 @@ class PluginManager {
       module: null,
       instance: null,
       hash: null,
+      contentHash: null,
+      signature: null,
       status: 'failed',
       error: null,
       subscriptions: [],
@@ -503,7 +508,12 @@ class PluginManager {
       const incompatibility = this.getIncompatibility(plugin.manifest)
       if (incompatibility) throw new Error(incompatibility)
 
-      if (!isDev) plugin.hash = await hashPluginFolder(plugin.path)
+      if (!isDev) {
+        const hashes = await hashPluginFolderWithContent(plugin.path)
+        plugin.hash = hashes.hash
+        plugin.contentHash = hashes.contentHash
+        plugin.signature = await verifyPluginSignature(plugin.path, { id: plugin.manifest.id, version: plugin.manifest.version, ...hashes })
+      }
       plugin.instance = await Database.pluginModel.findByPk(plugin.manifest.id)
       plugin.status = this.getStoppedStatus(plugin)
     } catch (error) {
@@ -730,7 +740,10 @@ class PluginManager {
         if (!hash || hash !== plugin.hash) {
           throw new PluginError(409, 'The plugin files changed since the page loaded. Check the plugin again before enabling it.')
         }
+        const pinnedKey = plugin.instance?.signingKey || null
+        await this.checkSignature(plugin.signature, { pinnedKey })
         updates.approvedHash = plugin.hash
+        updates.signingKey = plugin.signature?.status === 'valid' ? plugin.signature.publicKey : pinnedKey
         this.logPlugin(plugin, 'info', `Plugin "${plugin.manifest.name}" v${plugin.manifest.version} approved (files ${plugin.hash})`)
       }
       await this.saveRecord(plugin, updates)
@@ -873,6 +886,9 @@ class PluginManager {
       isDev: plugin.isDev,
       error: plugin.error,
       hash: plugin.hash,
+      // The author's signature of the files, and the key that signed the installed version
+      signature: plugin.signature,
+      signingKey: instance?.signingKey ? { publicKey: instance.signingKey, keyId: getKeyId(instance.signingKey) } : null,
       wasApproved: !!instance?.approvedHash,
       isEnabled: !!instance?.isEnabled,
       hasRecord: !!instance,

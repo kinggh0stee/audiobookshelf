@@ -3,6 +3,9 @@ const fs = require('../../libs/fsExtra')
 const Logger = require('../../Logger')
 const Database = require('../../Database')
 const { getUnapprovedPermissions, mergePermissions, describePermissions } = require('../../utils/pluginManifest')
+const { hashPluginFolderWithContent } = require('../../utils/pluginFiles')
+const { verifyPluginSignature, getSignatureRefusal } = require('../../utils/pluginSignature')
+const PluginSigningManager = require('../PluginSigningManager')
 const { PluginError } = require('../../utils/pluginError')
 const { PluginDevWatcher } = require('../../utils/pluginDevWatcher')
 const { describeSource, INSTALL_TEMP_PREFIX, BACKUP_TEMP_PREFIX, DOWNLOAD_TEMP_PREFIX } = require('./shared')
@@ -77,6 +80,32 @@ class PluginManagerInstall {
     })
   }
 
+  /**
+   * Refuse plugin files whose signature the signing rules do not accept, see utils/pluginSignature.getSignatureRefusal
+   *
+   * @param {import('../../utils/pluginSignature').PluginSignature|null} signature
+   * @param {Object} [options]
+   * @param {string|null} [options.pinnedKey] key that signed the installed version
+   * @param {string|null} [options.expectedKey] key the repository index lists
+   * @throws {PluginError}
+   */
+  async checkSignature(signature, { pinnedKey = null, expectedKey = null } = {}) {
+    const refusal = await this.getSignatureRefusal(signature, { pinnedKey, expectedKey })
+    if (refusal) throw new PluginError(400, refusal)
+  }
+
+  /**
+   * @param {import('../../utils/pluginSignature').PluginSignature|null} signature
+   * @param {Object} [options] see checkSignature
+   * @param {string|null} [options.pinnedKey]
+   * @param {string|null} [options.expectedKey]
+   * @returns {Promise<string|null>} why the signing rules refuse the files, or null
+   */
+  async getSignatureRefusal(signature, { pinnedKey = null, expectedKey = null } = {}) {
+    const { requireSignatures, trustedKeys } = await PluginSigningManager.getSettings()
+    return getSignatureRefusal(signature || { status: 'unsigned', publicKey: null, keyId: null, error: null }, { pinnedKey, expectedKey, requireSignatures, trustedKeys: trustedKeys.map((key) => key.publicKey) })
+  }
+
   /** @returns {Promise<string>} path of a new empty temporary folder in the plugins folder */
   async createTempFolder() {
     const tempPath = Path.join(this.pluginsPath, `${INSTALL_TEMP_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`)
@@ -101,10 +130,11 @@ class PluginManagerInstall {
    * @param {(existing: PluginEntry|null) => void} [options.checkExisting] throws to refuse replacing the installed plugin
    * @param {import('../../utils/pluginManifest').PluginPermissions|null} [options.approvedPermissions] permissions the root user saw and approved when installing.
    * The permissions of the installed version, if it was approved, are approved too.
+   * @param {string|null} [options.expectedKey] signing key the repository index lists for the plugin
    * @returns {Promise<{ plugin: PluginEntry, message: string|null, needsApproval: boolean }>}
    * @throws {PluginError}
    */
-  installPluginFromFolder(folderPath, { source = null, checkExisting = null, approvedPermissions = null } = {}) {
+  installPluginFromFolder(folderPath, { source = null, checkExisting = null, approvedPermissions = null, expectedKey = null } = {}) {
     return this.runExclusive(async () => {
       let manifest = null
       try {
@@ -122,6 +152,19 @@ class PluginManagerInstall {
       }
       if (checkExisting) checkExisting(existing)
 
+      // The signature: a plugin signed when it was installed stays signed with the same key, or a trusted one
+      const previousRecord = await Database.pluginModel.findByPk(manifest.id)
+      let checkedHashes = null
+      let signature = null
+      try {
+        checkedHashes = await hashPluginFolderWithContent(folderPath)
+        signature = await verifyPluginSignature(folderPath, { id: manifest.id, version: manifest.version, ...checkedHashes })
+      } catch (error) {
+        throw new PluginError(400, error.message)
+      }
+      await this.checkSignature(signature, { pinnedKey: previousRecord?.signingKey || null, expectedKey })
+      const signingKey = signature.status === 'valid' ? signature.publicKey : null
+
       let targetPath = Path.join(this.pluginsPath, manifest.id)
       if (existing) {
         targetPath = existing.path
@@ -137,8 +180,7 @@ class PluginManagerInstall {
         acceptedPermissions = mergePermissions(acceptedPermissions, existing.manifest.permissions)
       }
 
-      const previousRecord = await Database.pluginModel.findByPk(manifest.id)
-      const previousValues = previousRecord ? { isEnabled: previousRecord.isEnabled, approvedHash: previousRecord.approvedHash, source: previousRecord.source, name: previousRecord.name, version: previousRecord.version } : null
+      const previousValues = previousRecord ? { isEnabled: previousRecord.isEnabled, approvedHash: previousRecord.approvedHash, source: previousRecord.source, name: previousRecord.name, version: previousRecord.version, signingKey: previousRecord.signingKey } : null
       const wasRunning = existing?.status === 'running'
 
       let backupPath = null
@@ -175,14 +217,19 @@ class PluginManagerInstall {
       }
 
       const plugin = await this.discover({ basePath: Path.dirname(targetPath), dirname: Path.basename(targetPath), isDev: false })
+      if (plugin.status !== 'failed' && plugin.contentHash !== checkedHashes.contentHash) {
+        // The files are not the ones whose signature was checked
+        await restorePrevious()
+        throw new PluginError(409, 'The plugin files changed while the plugin was installed. Try again.')
+      }
       const unapprovedPermissions = plugin.status !== 'failed' ? getUnapprovedPermissions(plugin.manifest.permissions, acceptedPermissions) : null
       if (unapprovedPermissions) {
         // Installed, but not approved: the root user approves its permissions on the Plugins page
-        await this.saveRecord(plugin, { isEnabled: true, source })
+        await this.saveRecord(plugin, { isEnabled: true, source, signingKey })
         plugin.status = this.getStoppedStatus(plugin)
         this.logPlugin(manifest, 'info', `Plugin "${manifest.name}" v${manifest.version} needs permissions that were not approved: ${describePermissions(unapprovedPermissions)}`)
       } else if (plugin.status !== 'failed') {
-        await this.saveRecord(plugin, { isEnabled: true, approvedHash: plugin.hash, source })
+        await this.saveRecord(plugin, { isEnabled: true, approvedHash: plugin.hash, source, signingKey })
         plugin.status = 'disabled'
         await this.start(plugin)
       }

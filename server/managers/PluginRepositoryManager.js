@@ -11,6 +11,7 @@ const Database = require('../Database')
 const PluginManager = require('./PluginManager')
 const { version: serverVersion } = require('../../package.json')
 const { SUPPORTED_API_VERSIONS, validatePermissions } = require('../utils/pluginManifest')
+const { normalizePublicKey, getKeyId } = require('../utils/pluginSignature')
 
 /** Key of the settings row that stores the list of plugin repositories */
 const SETTINGS_KEY = 'plugin-repositories'
@@ -55,6 +56,7 @@ const SHA256_REGEX = /^[0-9a-f]{64}$/i
  * @property {string|null} description
  * @property {string|null} repositoryUrl
  * @property {string|null} documentationUrl
+ * @property {string|null} publicKey base64 Ed25519 key the plugin's releases are signed with. Releases that are not signed with it are refused.
  * @property {RepositoryRelease[]} releases newest first
  *
  * @typedef RepositoryIndex
@@ -135,6 +137,11 @@ function parseRepositoryIndex(json, indexUrl) {
     if (pluginIds.has(id)) return warnings.push(`${path} has the same id as an earlier plugin`)
     if (!isNonEmptyString(plugin.name)) return warnings.push(`${path} has no "name"`)
     if (!Array.isArray(plugin.releases)) return warnings.push(`${path} has no "releases" array`)
+    let publicKey = null
+    if (plugin.publicKey !== undefined && plugin.publicKey !== null) {
+      publicKey = normalizePublicKey(plugin.publicKey)
+      if (!publicKey) return warnings.push(`${path} has an invalid "publicKey" (a base64 Ed25519 public key)`)
+    }
 
     /** @type {RepositoryRelease[]} */
     const releases = []
@@ -181,6 +188,7 @@ function parseRepositoryIndex(json, indexUrl) {
       description: optionalString(plugin.description),
       repositoryUrl: toHttpUrl(plugin.repositoryUrl),
       documentationUrl: toHttpUrl(plugin.documentationUrl),
+      publicKey,
       releases: releases.sort((a, b) => semver.rcompare(a.version, b.version))
     })
   })
@@ -457,6 +465,7 @@ class PluginRepositoryManager {
       description: plugin.description,
       repositoryUrl: plugin.repositoryUrl,
       documentationUrl: plugin.documentationUrl,
+      signingKey: plugin.publicKey ? { publicKey: plugin.publicKey, keyId: getKeyId(plugin.publicKey) } : null,
       releases,
       latestVersion: latestRelease?.version || null,
       installed: installed
@@ -667,7 +676,7 @@ class PluginRepositoryManager {
       // The permissions the root user saw in the catalog are approved. A plugin that needs more waits for approval.
       const permissionErrors = []
       const approvedPermissions = permissions ? validatePermissions(permissions, 1, permissionErrors) : null
-      return await PluginManager.installPluginFromFolder(pluginRoot, { source, checkExisting, approvedPermissions: permissionErrors.length ? null : approvedPermissions })
+      return await PluginManager.installPluginFromFolder(pluginRoot, { source, checkExisting, approvedPermissions: permissionErrors.length ? null : approvedPermissions, expectedKey: repoPlugin.publicKey })
     } finally {
       await fs.remove(zipPath).catch(() => {})
       if (extractedPath) await fs.remove(extractedPath).catch(() => {})
