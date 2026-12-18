@@ -86,6 +86,17 @@ function findPage(req, res) {
   return { plugin, page }
 }
 
+/**
+ * The client's language code from a query or body: "lang", or "language" as the web app sent it before
+ *
+ * @param {Object} [source]
+ * @returns {string|null}
+ */
+function getLanguage(source) {
+  const value = source?.lang ?? source?.language
+  return typeof value === 'string' ? value : null
+}
+
 class PluginController {
   constructor() {}
 
@@ -130,7 +141,7 @@ class PluginController {
    */
   async getExtensions(req, res) {
     res.json({
-      plugins: PluginManager.getPluginsForUser(req.user, { language: typeof req.query?.lang === 'string' ? req.query.lang : null }),
+      plugins: PluginManager.getPluginsForUser(req.user, { language: getLanguage(req.query) }),
       capabilities: PluginManager.getCapabilities()
     })
   }
@@ -267,8 +278,9 @@ class PluginController {
   }
 
   /**
-   * GET: /api/plugins/:id/pages/:page?language=
-   * Content of a plugin page, from the plugin's onPage hook. language is the language code of the web app, e.g. "de".
+   * GET: /api/plugins/:id/pages/:page?lang=de
+   * Content of a plugin page, from the plugin's onPage hook. lang is the language code of the client, e.g. "de".
+   * "language" is accepted too.
    *
    * @param {RequestWithUser} req
    * @param {Response} res
@@ -277,7 +289,7 @@ class PluginController {
     const found = findPage(req, res)
     if (!found) return
     const { plugin, page } = found
-    const result = await PluginManager.getPageContent(plugin, page, req.user, { language: req.query.language })
+    const result = await PluginManager.getPageContent(plugin, page, req.user, { language: getLanguage(req.query) })
     if (result.error) return res.status(result.status).send(result.error)
     res.json({
       plugin: { id: plugin.manifest.id, name: plugin.manifest.name },
@@ -289,7 +301,7 @@ class PluginController {
   /**
    * POST: /api/plugins/:id/pages/:page/action
    * Submit a form, click a button or a row action on a plugin page.
-   * Body: { action: string, rowId?: string, values?: Object, language?: string }
+   * Body: { action: string, rowId?: string, values?: Object, lang?: string }, "language" is accepted for lang too
    *
    * @param {RequestWithUser} req
    * @param {Response} res
@@ -299,7 +311,7 @@ class PluginController {
     if (!found) return
     const { plugin, page } = found
     const body = req.body || {}
-    const result = await PluginManager.runPageAction(plugin, page, req.user, { action: body.action, rowId: body.rowId, values: body.values, language: body.language })
+    const result = await PluginManager.runPageAction(plugin, page, req.user, { action: body.action, rowId: body.rowId, values: body.values, language: getLanguage(body) })
     if (result.status) return res.status(result.status).send(result.error)
     if (result.errors?.length) return res.status(400).send(result.errors.join('\n'))
     if (!result.success) {

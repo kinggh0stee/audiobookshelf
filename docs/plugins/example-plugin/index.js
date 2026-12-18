@@ -18,6 +18,8 @@ const crypto = require('crypto')
  */
 
 const MAX_REPORTS = 500
+/** Panel row values can be at most 2000 characters, or the server refuses the whole panel */
+const PANEL_VALUE_MAX_LENGTH = 2000
 
 /**
  * POST json to the configured webhook. Errors are logged, never thrown.
@@ -52,6 +54,15 @@ async function sendWebhook(context, body, signal) {
  * @param {PluginContext} context plugin API
  * @returns {Object[]} all reports, oldest first
  */
+/**
+ * @param {string} text
+ * @param {number} maxLength
+ * @returns {string} the text, cut to maxLength characters with "…" at the end when it is longer
+ */
+function truncate(text, maxLength) {
+  return text.length > maxLength ? `${text.slice(0, maxLength - 1)}…` : text
+}
+
 function getReports(context) {
   return context.storage.get('reports') || []
 }
@@ -221,7 +232,7 @@ module.exports.onPanel = async (context, extensionName) => {
     rows: itemReports
       .slice(-10)
       .reverse()
-      .map((r) => ({ label: `${new Date(r.createdAt).toISOString().slice(0, 10)} ${r.username}`, value: `${r.issue}${r.details ? `: ${r.details}` : ''}` }))
+      .map((r) => ({ label: `${new Date(r.createdAt).toISOString().slice(0, 10)} ${r.username}`, value: truncate(`${r.issue}${r.details ? `: ${r.details}` : ''}`, PANEL_VALUE_MAX_LENGTH) }))
   }
 }
 

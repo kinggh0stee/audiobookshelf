@@ -157,7 +157,7 @@ export const buttonStyles: Record<NonNullable<Abs.PageAction['style']>, true> = 
     const baseManifest = () => ({ id: '4f0e7e0c-5b52-4c38-9a5f-2b8a1f0d6c11', name: 'Test', version: '1.0.0', apiVersion: 1 })
 
     it('should accept the manifests of the starter and example plugins', async () => {
-      const folders = (await fs.readdir(DOCS_PATH, { withFileTypes: true })).filter((entry) => entry.isDirectory() && entry.name !== 'sdk')
+      const folders = (await fs.readdir(DOCS_PATH, { withFileTypes: true })).filter((entry) => entry.isDirectory() && !['sdk', 'app-client'].includes(entry.name))
       expect(folders.map((folder) => folder.name)).to.include.members(['starter-plugin', 'example-plugin', 'example-metadata-provider', 'example-discord-notifications', 'example-progress-webhook'])
       for (const folder of folders) {
         const manifest = JSON.parse(await fs.readFile(Path.join(DOCS_PATH, folder.name, 'manifest.json'), 'utf8'))
