@@ -170,20 +170,21 @@ async function resolveUiFile(pluginPath, filePath) {
   }
 }
 
+/** The files the server adds to every frame, in the server's own folder so they do not depend on the web client */
+const FRAME_SDK_FOLDER = 'server/plugin-frame'
+
 /**
  * @param {string} appRoot
  * @param {string} filePath e.g. "_abs/frame.js"
- * @returns {Promise<{ path: string, contentType: string }|null>} a file the server adds to every frame, from the built web app or its sources
+ * @returns {Promise<{ path: string, contentType: string }|null>} a file the server adds to every frame
  */
 async function resolveSdkFile(appRoot, filePath) {
   if (!filePath.startsWith(FRAME_SDK_PREFIX)) return null
   const name = filePath.slice(FRAME_SDK_PREFIX.length)
   if (!FRAME_SDK_FILES.includes(name)) return null
-  for (const folder of ['client/dist/plugin-frame', 'client/static/plugin-frame']) {
-    const path = Path.join(appRoot, folder, name)
-    if (await fs.pathExists(path)) return { path, contentType: FRAME_CONTENT_TYPES[Path.extname(name)] }
-  }
-  return null
+  const path = Path.join(appRoot, FRAME_SDK_FOLDER, name)
+  if (!(await fs.pathExists(path))) return null
+  return { path, contentType: FRAME_CONTENT_TYPES[Path.extname(name)] }
 }
 
 module.exports = {
