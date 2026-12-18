@@ -4,7 +4,7 @@
  */
 
 /**
- * @param {Object|null} permissions normalized permissions from the server: { network, events, libraryItems, users, fullAccess }
+ * @param {Object|null} permissions normalized permissions from the server: { network, events, libraryItems, users, fullAccess, htmlPages }
  * @param {Object[]} configFields fields of the plugin's config, to name the setting a { configField } host comes from
  * @param {{ $strings: Object<string, string>, $getString: (key: string, subs: string[]) => string }} vm
  * @returns {{ icon: string, text: string, isWarning: boolean }[]} one item per permission
@@ -27,6 +27,7 @@ export function getPermissionItems(permissions, configFields, vm) {
   if (permissions.events?.length) items.push({ icon: 'notifications', text: vm.$getString('LabelPluginPermissionEvents', [permissions.events.join(', ')]), isWarning: false })
   if (permissions.libraryItems) items.push({ icon: 'library_books', text: vm.$strings.LabelPluginPermissionLibraryItems, isWarning: false })
   if (permissions.users) items.push({ icon: 'group', text: vm.$strings.LabelPluginPermissionUsers, isWarning: false })
+  if (permissions.htmlPages) items.push({ icon: 'web', text: vm.$strings.LabelPluginPermissionHtmlPages, isWarning: false })
   return items
 }
 

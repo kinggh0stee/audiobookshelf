@@ -224,6 +224,7 @@ Plugins for plugin API version 1 run in their own Node.js process, one for each 
 | `libraryItems` | Read any library item with `context.libraryItems.get`                                                                                |
 | `users`        | Look up any user with `context.users.get`                                                                                            |
 | `fullAccess`   | Run inside the server process, with `context.internals` and full access to the database, the file system and the network. See below. |
+| `htmlPages`    | Show [HTML pages](#html-pages) with its own HTML and scripts, in a sandboxed frame                                                   |
 
 Without permissions, a plugin can use its own settings and storage, the settings and storage it keeps for each user, and its data folder. Hooks also get the user who ran an action, opened a page or sent a request, and what an extension was used on, whatever the permissions.
 
@@ -451,19 +452,20 @@ Panels are plain text: nothing is shown as HTML. `title` can be up to 200 charac
 
 ### Pages
 
-A plugin can add pages to the web client, such as reports or tools for admins. The plugin describes the page as blocks of text, tables, forms and buttons, and the web client shows them in its own style. Plugins never send HTML or scripts, so a page cannot change the rest of the web client, and the same description could be shown by the mobile apps.
+A plugin can add pages to the web client, such as reports or tools for admins. The plugin describes the page as blocks of text, tables, forms and buttons, and the web client shows them in its own style. These pages contain no HTML or scripts, so a page cannot change the rest of the web client, and the same description could be shown by the mobile apps. For what blocks cannot show, such as charts, a plugin can use its own [HTML pages](#html-pages) instead.
 
 ```json
 "pages": [{ "name": "reports", "label": "Issue reports", "labelKey": "PageReports", "icon": "report", "access": "admin" }]
 ```
 
-| Key        | Required | Description                                                                                                                   |
-| ---------- | -------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `name`     | yes      | Starts with a letter, then letters, numbers, `_` or `-`                                                                       |
-| `label`    | yes      | Shown in the menu and as the default title                                                                                    |
-| `labelKey` | no       | [Translation](#translations) key of the label                                                                                 |
-| `icon`     | no       | A [Material Symbols](https://fonts.google.com/icons) icon name, like `bar_chart`                                              |
-| `access`   | no       | `user` (every user), `admin` (admins and the root user) or `root`. Defaults to `admin`. Checked by the server for every call. |
+| Key        | Required | Description                                                                                                                       |
+| ---------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `name`     | yes      | Starts with a letter, then letters, numbers, `_` or `-`                                                                           |
+| `label`    | yes      | Shown in the menu and as the default title                                                                                        |
+| `labelKey` | no       | [Translation](#translations) key of the label                                                                                     |
+| `icon`     | no       | A [Material Symbols](https://fonts.google.com/icons) icon name, like `bar_chart`                                                  |
+| `access`   | no       | `user` (every user), `admin` (admins and the root user) or `root`. Defaults to `admin`. Checked by the server for every call.     |
+| `html`     | no       | An `.html` file in the plugin's `ui` folder, see [HTML pages](#html-pages). The page shows that file instead of calling `onPage`. |
 
 Pages are listed in the plugin page menu, the extension icon in the app bar, for the users who can open them, and on the plugin settings page. Each page is at `/plugins/{plugin id}/{page name}` in the web client.
 
@@ -523,6 +525,55 @@ Buttons and row actions have a `name`, a `label`, a `style` (`primary`, `success
 When a user submits a form or clicks a button or row action, the server calls `onPage` again for that user and checks that the action is on the page and, for a row action, that the row is in the table. It checks form values against the form's fields. Then it calls `onPageAction(context, pageName, actionName, data)`, where `data` holds the form values, the button's `data`, or `{ rowId }` for a row action. The web client shows the returned `message` or `error`, then loads the page again.
 
 Values in tables and tiles can be strings, numbers, booleans or `null`. A page can have at most 100 blocks, tables at most 500 rows and 20 columns, and cells at most 2,000 characters. A page that breaks the rules is not shown, and the error is written to the server log.
+
+#### HTML pages
+
+A page with `html` shows a file from the plugin's `ui` folder, with the plugin's own HTML, CSS and scripts. The plugin needs the `htmlPages` permission, which the root user approves like the others. The example plugin's "Issue report chart" is one:
+
+```json
+"permissions": { "htmlPages": true },
+"pages": [{ "name": "reportChart", "label": "Issue report chart", "icon": "bar_chart", "access": "admin", "html": "report-chart.html" }]
+```
+
+```html
+<!-- ui/report-chart.html -->
+<link rel="stylesheet" href="_abs/style.css" />
+<script src="_abs/frame.js"></script>
+<p id="summary">Loading…</p>
+<script>
+  abs.ready.then(async (context) => {
+    const { reports } = await abs.get('/reports') // the plugin's own route, GET /reports
+    document.getElementById('summary').textContent = `${reports.length} open report(s)`
+  })
+</script>
+```
+
+The web client shows the file in a sandboxed frame. The page cannot get to the web client or the user's session:
+
+- It runs with an opaque origin, also when its link is opened on its own: it cannot read the web client's page, storage or cookies.
+- It cannot make requests: `fetch`, XHR, WebSocket and loading anything from other sites are blocked. It can load the files in the plugin's `ui` folder, and images and fonts from `data:` URLs.
+- It cannot open popups, navigate the web client or submit forms to other pages.
+
+Instead, the page asks the web client to do things for it, with the script the server adds at `_abs/frame.js`:
+
+| Call                                                                                                             | What it does                                                                                                                                                                                                                                                                |
+| ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `abs.ready`                                                                                                      | A promise of `{ pluginId, page, language, user: { id, username, type } }`, also at `abs.context`. Wait for it before the other calls.                                                                                                                                       |
+| `abs.get(path)`, `abs.post(path, body)`, `abs.put`, `abs.patch`, `abs.delete`, `abs.request(method, path, body)` | Calls one of the plugin's [API routes](#api-routes) as the user, such as `abs.get('/reports')` for `GET /api/plugins/{plugin id}/routes/reports`. Resolves with the response body. Rejects with an `Error` with the server's message and `status`. Other paths are refused. |
+| `abs.toast(message, type)`                                                                                       | Shows a toast. `type` is `info`, `success`, `warning` or `error`.                                                                                                                                                                                                           |
+| `abs.navigate(path)`                                                                                             | Opens a page of the web client: `/item/…`, `/author/…`, `/library/…`, `/collection/…`, `/playlist/…` or `/plugins/…`.                                                                                                                                                       |
+| `abs.openLink(url)`                                                                                              | Opens an http(s) link in a new tab, after the user confirms.                                                                                                                                                                                                                |
+| `abs.onContextChange(listener)`                                                                                  | Calls `listener(context)` when the user changes the language.                                                                                                                                                                                                               |
+
+The frame's height follows the page's content. `_abs/style.css` styles text, buttons, form fields and tables like the web client, with colors in CSS variables such as `--abs-accent`. Using it is optional.
+
+Things to know:
+
+- Only users who can open the page get its link, which is signed by the server and works for 12 hours. The link gives access to all files in the `ui` folder, so keep data out of them: load it from a route, which checks `access` for every request.
+- Show data from users as text, with `textContent`, not `innerHTML`: a script injected into the page can do anything the page can, including calling the plugin's routes as the user.
+- The page can still send data to other sites by navigating its own frame to them, which browsers cannot block. The web client stops answering a document that is not at the page's signed link, but data the page already has can leave this way. Approving `htmlPages` means trusting the plugin with what its pages show.
+- Files named `_abs/…` are added by the server: a plugin's own files cannot use that folder name.
+- Apps that cannot show HTML pages open them in the web client. Plugin pages list `type`: `html` or `blocks`.
 
 ### Scheduled jobs
 
@@ -840,7 +891,8 @@ All routes return `404` when plugins are off.
 | `POST /api/plugins/:id/jobs/:jobName/run` | admin | Runs a job now. `202` with `{ job }`. `409` if the job is already running or the plugin does not run. |
 | `POST /api/plugins/:id/action` | users | Body `{ "extension": "name", "entityId": "...", "data": { ... } }`. `entityId` is the id of the library item, episode, library, series or author, depending on the target. Runs `onAction`. |
 | `GET /api/plugins/:id/panels/:extension?entityId=…` | users | Runs `onPanel` for a panel extension and returns `{ panel }`. `panel` is `null` when there is nothing to show. |
-| `GET /api/plugins/:id/pages/:page?lang=de` | the page | Runs `onPage` and returns `{ plugin, page, content }`. `content` holds the checked `title` and `blocks`. |
+| `GET /api/plugins/:id/pages/:page?lang=de` | the page | Runs `onPage` and returns `{ plugin, page, content }`. `content` holds the checked `title` and `blocks`. For an [HTML page](#html-pages), `content.blocks` is one `{ type: 'frame', url }` block instead, and `onPage` is not called. |
+| `GET /plugin-frames/:id/:token/*` | the link | Not under `/api`: a file of an [HTML page](#html-pages), with the link from the `frame` block. No session needed. Sent with a `sandbox` Content-Security-Policy. |
 | `POST /api/plugins/:id/pages/:page/action` | the page | Body `{ "action": "name", "rowId": "...", "values": { ... }, "lang": "de" }`. Runs `onPageAction` if the action is on the page, and returns `{ message }`. `404` if it is not, `400` for invalid values or an `{ error }`. |
 | `GET /api/plugins/extensions?lang=de` | users | `{ plugins, capabilities }`: the extensions the user can use, grouped by plugin, and [what clients can be sent](#for-app-developers). With `lang`, `strings` holds each plugin's translations for that language. |
 | `GET /api/plugins/:id/logs?after=…` | admin | `{ entries }`: the plugin's [recent log lines](#plugin-logs), oldest first, each `{ id, timestamp, level, source, message }`. `source` is `plugin` or `server`. With `after`, only lines with a higher `id`. |
@@ -892,5 +944,4 @@ The [app guide](apps.md) explains each step, with examples. [`app-client/pluginA
 
 - Stronger isolation. The permission model and the network limits catch mistakes, but they do not stop a plugin written to get around them, and they are missing in `pkg` builds. Running plugins in containers, or with operating system sandboxes, would.
 - Plugin pages and user settings in the mobile apps. The [mobile app patch](apps.md#mobile-app-patch) shows actions and panels; pages open in the web client.
-- Plugin pages with their own HTML and scripts, in a sandboxed iframe, for what blocks cannot show.
 - Revoking a signing key. An author whose key was stolen cannot mark it as revoked; servers that trust it keep accepting it until the root user removes it.
