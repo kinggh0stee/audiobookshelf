@@ -25,7 +25,7 @@ const PLUGIN_ID = 'e6205690-916c-4add-9a2b-2548266996ef'
 const PLUGIN_ID_2 = '0f5c2a4e-3b1d-4c55-9a77-6a0d8f1c2b3e'
 const randomPluginId = () => crypto.randomUUID()
 /** Normalized permissions of a plugin with full access, which runs inside the server */
-const FULL_ACCESS = { network: [], events: [], libraryItems: false, users: false, fullAccess: true }
+const FULL_ACCESS = { network: [], events: [], libraryItems: false, users: false, fullAccess: true, htmlPages: false }
 
 /**
  * index.js used by test plugins. Records hook calls on global.__pluginTestCalls[pluginName]
@@ -1762,7 +1762,7 @@ for (const hook of ['onAction', 'onPanel', 'onJob', 'onRequest', 'onMetadataSear
         version: 1,
         extensionTargets: EXTENSION_TARGETS,
         panelTargets: PANEL_EXTENSION_TARGETS,
-        pageBlockTypes: PAGE_BLOCK_TYPES,
+        pageBlockTypes: [...PAGE_BLOCK_TYPES, 'frame'],
         formFieldTypes: FORM_FIELD_TYPES
       })
       for (const target of capabilities.panelTargets) {

@@ -24,6 +24,8 @@ const { getExtensionEntity } = require('../utils/pluginEntities')
 const { PluginDevWatcher } = require('../utils/pluginDevWatcher')
 const { PluginLogs, formatLogArgs } = require('../utils/pluginLogs')
 const { normalizePanel, normalizeRouteResponse, normalizeMetadataMatches, normalizePage, findPageAction, PAGE_BLOCK_TYPES } = require('../utils/pluginResults')
+const { createFrameToken, verifyFrameToken, resolveUiFile, resolveSdkFile, FRAME_SDK_PREFIX } = require('../utils/pluginFrames')
+const TokenManager = require('../auth/TokenManager')
 
 /** A plugin init that takes longer than this is marked as failed so the server can start */
 const DEFAULT_INIT_TIMEOUT_MS = 30000
@@ -637,6 +639,9 @@ class PluginManager {
     try {
       plugin.manifest = await this.readManifest(plugin.path)
       if (!(await fs.pathExists(Path.join(plugin.path, 'index.js')))) throw new Error('index.js not found')
+      for (const page of plugin.manifest.pages) {
+        if (page.html && !(await resolveUiFile(plugin.path, page.html))) throw new Error(`The file of page "${page.name}", ui/${page.html}, was not found`)
+      }
 
       const duplicate = this.plugins.find((p) => p !== plugin && p !== replacing && p.manifest?.id === plugin.manifest.id)
       if (duplicate) {
@@ -1775,6 +1780,12 @@ class PluginManager {
    * @returns {Promise<{ content: import('../utils/pluginResults').PluginPageContent } | { error: string, status: number }>}
    */
   async getPageContent(plugin, page, user, { language = null } = {}) {
+    if (page.html) {
+      // An HTML page: the client shows the plugin's file in a sandboxed frame. onPage is not called.
+      const token = createFrameToken({ secret: TokenManager.TokenSecret, pluginId: plugin.manifest.id, pageName: page.name, userId: user.id })
+      const url = `/plugin-frames/${plugin.manifest.id}/${token}/${page.html}`
+      return { content: { title: null, blocks: [{ type: 'frame', url }] } }
+    }
     const request = { language: typeof language === 'string' && LANGUAGE_CODE_REGEX.test(language.toLowerCase()) ? language.toLowerCase() : null }
     const result = await this.runHook(plugin, 'onPage', await this.getUserContext(plugin, user), [page.name, request])
     if (!result.ok) {
@@ -2312,7 +2323,7 @@ class PluginManager {
         version: plugin.manifest.version,
         strings: this.getStrings(plugin.manifest.localization, language),
         hasUserConfig: !!plugin.manifest.userConfig,
-        pages: plugin.manifest.pages.filter((page) => this.checkUserCanUsePage(user, page)).map((page) => ({ name: page.name, label: page.label, labelKey: page.labelKey || null, icon: page.icon || null })),
+        pages: plugin.manifest.pages.filter((page) => this.checkUserCanUsePage(user, page)).map((page) => ({ name: page.name, label: page.label, labelKey: page.labelKey || null, icon: page.icon || null, type: page.html ? 'html' : 'blocks' })),
         extensions: plugin.manifest.extensions
           .filter((ext) => this.checkUserCanUseExtension(user, ext))
           .map((ext) => ({
@@ -2327,6 +2338,30 @@ class PluginManager {
   }
 
   /**
+   * A file of a plugin's HTML page, for GET /plugin-frames/:pluginId/:token/*.
+   * The token names the user and the page. The user must still be active and able to open the page,
+   * and the plugin must be running.
+   *
+   * @param {string} pluginId
+   * @param {string} token
+   * @param {string} filePath relative to the plugin's "ui" folder, or a file the server adds to frames, like "_abs/frame.js"
+   * @returns {Promise<{ path: string, contentType: string }|null>} null when not found or not allowed
+   */
+  async getFrameFile(pluginId, token, filePath) {
+    const plugin = this.getLoadedPlugin(pluginId)
+    if (!plugin) return null
+    const verified = verifyFrameToken({ secret: TokenManager.TokenSecret, pluginId: plugin.manifest.id, token })
+    if (!verified) return null
+    const page = plugin.manifest.pages.find((p) => p.name === verified.pageName)
+    if (!page?.html) return null
+    const user = await Database.userModel.getUserById(verified.userId)
+    if (!user?.isActive || !this.checkUserCanUsePage(user, page)) return null
+    if (typeof filePath !== 'string') return null
+    if (filePath.startsWith(FRAME_SDK_PREFIX)) return resolveSdkFile(global.appRoot, filePath)
+    return resolveUiFile(plugin.path, filePath)
+  }
+
+  /**
    * What plugins can add to clients on this server, so apps can tell which of it they can show.
    * Apps ignore extensions with targets they do not support, and show something else, like a link
    * to the web client, for page blocks and form fields of types they do not know.
@@ -2338,7 +2373,8 @@ class PluginManager {
       version: CLIENT_FORMAT_VERSION,
       extensionTargets: [...EXTENSION_TARGETS],
       panelTargets: [...PANEL_EXTENSION_TARGETS],
-      pageBlockTypes: [...PAGE_BLOCK_TYPES],
+      // "frame" is not returned by onPage: the server sends it for HTML pages
+      pageBlockTypes: [...PAGE_BLOCK_TYPES, 'frame'],
       formFieldTypes: [...FORM_FIELD_TYPES]
     }
   }

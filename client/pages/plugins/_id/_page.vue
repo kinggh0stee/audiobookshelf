@@ -15,6 +15,7 @@
         <ui-loading-indicator />
       </div>
       <p v-else-if="error" class="text-error border border-error/50 rounded-md px-3 py-2 my-4 break-words" role="alert">{{ error }}</p>
+      <plugins-page-frame v-else-if="frameBlock" :key="frameBlock.url" :url="frameBlock.url" :plugin-id="pluginId" :page-name="pageName" :title="title" />
       <plugins-page-blocks v-else-if="content" :blocks="content.blocks" :processing="processing" :disabled="!!processing || loading" @action="runAction" />
     </div>
   </div>
@@ -24,7 +25,8 @@
 import { translate } from '@/plugins/pluginForms'
 
 /**
- * A page of a plugin, built by the plugin's onPage hook from blocks the web app shows itself
+ * A page of a plugin, built by the plugin's onPage hook from blocks the web app shows itself,
+ * or one of the plugin's HTML files in a sandboxed frame
  */
 export default {
   asyncData({ store, redirect }) {
@@ -67,6 +69,10 @@ export default {
     },
     icon() {
       return this.page?.icon || null
+    },
+    /** HTML pages are a single "frame" block: the plugin's file in a sandboxed iframe */
+    frameBlock() {
+      return this.content?.blocks?.find((block) => block.type === 'frame') || null
     }
   },
   watch: {

@@ -18,7 +18,10 @@ function extensionsResponse({ version = 1 } = {}) {
         version: '1.0.0',
         strings: { 'action.report': 'Problem melden', 'prompt.message': 'Was ist los?', 'field.reason': 'Grund', 'option.audio': 'Ton', 'page.reports': 'Meldungen' },
         hasUserConfig: false,
-        pages: [{ name: 'reports', label: 'Reports', labelKey: 'page.reports', icon: 'flag' }],
+        pages: [
+          { name: 'reports', label: 'Reports', labelKey: 'page.reports', icon: 'flag', type: 'blocks' },
+          { name: 'chart', label: 'Chart', labelKey: null, icon: null, type: 'html' }
+        ],
         extensions: [
           {
             name: 'report',
@@ -84,7 +87,11 @@ describe('pluginAppClient (docs/plugins/app-client)', () => {
     // Targets the app does not support, and unknown ones, are left out
     expect(client.getExtensions('library.toolbar.actions')).to.deep.equal([])
     expect(client.getExtensions('future.target')).to.deep.equal([])
-    expect(client.getPages()).to.deep.equal([{ pluginId: PLUGIN_ID, pluginName: 'Example', name: 'reports', label: 'Meldungen', icon: 'flag' }])
+    // HTML pages are listed with their type, so the app can open them in the web client
+    expect(client.getPages()).to.deep.equal([
+      { pluginId: PLUGIN_ID, pluginName: 'Example', name: 'reports', label: 'Meldungen', icon: 'flag', type: 'blocks' },
+      { pluginId: PLUGIN_ID, pluginName: 'Example', name: 'chart', label: 'Chart', icon: null, type: 'html' }
+    ])
   })
 
   it('should show nothing when plugins are off or the format is newer', async () => {
