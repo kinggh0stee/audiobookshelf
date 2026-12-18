@@ -14,6 +14,7 @@ const { PluginError } = require('../utils/pluginError')
 const { PluginHookError } = require('../utils/pluginProcess')
 const { PluginLogs, formatLogArgs } = require('../utils/pluginLogs')
 const { PAGE_BLOCK_TYPES } = require('../utils/pluginResults')
+const { resolveUiFile } = require('../utils/pluginFrames')
 const { OPTIONAL_HOOKS, HOOK_NAMES, INSTALL_TEMP_PREFIX, BACKUP_TEMP_PREFIX, DOWNLOAD_TEMP_PREFIX, isPlainObject, realpathOrResolve, formatDuration, withTimeout } = require('./pluginManager/shared')
 
 /** A plugin init that takes longer than this is marked as failed so the server can start */
@@ -499,6 +500,9 @@ class PluginManager {
     try {
       plugin.manifest = await this.readManifest(plugin.path)
       if (!(await fs.pathExists(Path.join(plugin.path, 'index.js')))) throw new Error('index.js not found')
+      for (const page of plugin.manifest.pages) {
+        if (page.html && !(await resolveUiFile(plugin.path, page.html))) throw new Error(`The file of page "${page.name}", ui/${page.html}, was not found`)
+      }
 
       const duplicate = this.plugins.find((p) => p !== plugin && p !== replacing && p.manifest?.id === plugin.manifest.id)
       if (duplicate) {
@@ -930,7 +934,7 @@ class PluginManager {
         version: plugin.manifest.version,
         strings: this.getStrings(plugin.manifest.localization, language),
         hasUserConfig: !!plugin.manifest.userConfig,
-        pages: plugin.manifest.pages.filter((page) => this.checkUserCanUsePage(user, page)).map((page) => ({ name: page.name, label: page.label, labelKey: page.labelKey || null, icon: page.icon || null })),
+        pages: plugin.manifest.pages.filter((page) => this.checkUserCanUsePage(user, page)).map((page) => ({ name: page.name, label: page.label, labelKey: page.labelKey || null, icon: page.icon || null, type: page.html ? 'html' : 'blocks' })),
         extensions: plugin.manifest.extensions
           .filter((ext) => this.checkUserCanUseExtension(user, ext))
           .map((ext) => ({
@@ -956,7 +960,8 @@ class PluginManager {
       version: CLIENT_FORMAT_VERSION,
       extensionTargets: [...EXTENSION_TARGETS],
       panelTargets: [...PANEL_EXTENSION_TARGETS],
-      pageBlockTypes: [...PAGE_BLOCK_TYPES],
+      // "frame" is not returned by onPage: the server sends it for HTML pages
+      pageBlockTypes: [...PAGE_BLOCK_TYPES, 'frame'],
       formFieldTypes: [...FORM_FIELD_TYPES]
     }
   }

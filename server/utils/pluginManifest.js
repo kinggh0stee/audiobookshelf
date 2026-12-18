@@ -58,6 +58,10 @@ const MAX_NETWORK_HOSTS = 50
 const PAGE_ACCESS = ['user', 'admin', 'root']
 /** Names of Material Symbols icons, e.g. "bar_chart" */
 const ICON_REGEX = /^[a-z0-9_]{1,50}$/
+/** Folder of a plugin with the files of its HTML pages */
+const PLUGIN_UI_FOLDER = 'ui'
+/** A file in the "ui" folder: segments of letters, numbers, "_", "-" and ".", not starting with "." */
+const UI_FILE_REGEX = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}){0,9}$/
 const HOST_LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
 /**
  * A host a plugin can connect to: "*" for any host, or a host name or IP address with an optional port.
@@ -148,13 +152,15 @@ const SUPPORTED_API_VERSIONS = [0, 1]
  * @property {boolean} libraryItems read any library item with context.libraryItems.get
  * @property {boolean} users look up user accounts with context.users.get
  * @property {boolean} fullAccess runs inside the server process with context.internals. Always true for plugins without "apiVersion": 1.
+ * @property {boolean} htmlPages shows pages with its own HTML and scripts, in a sandboxed frame
  *
- * @typedef PluginPage A page the web app shows, with content from the plugin's onPage hook
+ * @typedef PluginPage A page the web app shows, with content from the plugin's onPage hook, or an HTML file of the plugin
  * @property {string} name
  * @property {string} label
  * @property {string} [labelKey]
  * @property {string|null} icon Material Symbols icon name
  * @property {'user'|'admin'|'root'} access
+ * @property {string|null} html a file in the plugin's "ui" folder, shown in a sandboxed frame instead of blocks from onPage
  *
  * @typedef PluginManifest
  * @property {string} id
@@ -831,7 +837,7 @@ function normalizeNetworkHost(value) {
  */
 function validatePermissions(permissions, apiVersion, errors, { configFormFields = null, path = 'permissions' } = {}) {
   /** @type {PluginPermissions} */
-  const normalized = { network: [], events: [], libraryItems: false, users: false, fullAccess: false }
+  const normalized = { network: [], events: [], libraryItems: false, users: false, fullAccess: false, htmlPages: false }
   if (apiVersion < 1) {
     // Plugins written for API version 0 get server internals, so they always run inside the server
     if (permissions !== undefined && permissions !== null) errors.push(`"${path}" needs "apiVersion": 1`)
@@ -846,7 +852,7 @@ function validatePermissions(permissions, apiVersion, errors, { configFormFields
   const unknownKeys = Object.keys(permissions).filter((key) => !(key in normalized))
   if (unknownKeys.length) errors.push(`"${path}" has unknown permissions: ${unknownKeys.join(', ')}. Known permissions: ${Object.keys(normalized).join(', ')}`)
 
-  for (const key of ['libraryItems', 'users', 'fullAccess']) {
+  for (const key of ['libraryItems', 'users', 'fullAccess', 'htmlPages']) {
     if (permissions[key] === undefined || permissions[key] === null) continue
     if (typeof permissions[key] !== 'boolean') errors.push(`"${path}.${key}" must be true or false`)
     else normalized[key] = permissions[key]
@@ -901,7 +907,7 @@ function validatePermissions(permissions, apiVersion, errors, { configFormFields
  * @returns {PluginPermissions|null} the permissions in `permissions` that `approved` does not have, null if there are none
  */
 function getUnapprovedPermissions(permissions, approved) {
-  const base = approved || { network: [], events: [], libraryItems: false, users: false, fullAccess: false }
+  const base = approved || { network: [], events: [], libraryItems: false, users: false, fullAccess: false, htmlPages: false }
   // Full access includes every other permission
   if (base.fullAccess) return null
   const hostKey = (host) => (typeof host === 'string' ? host : `config:${host.configField}`)
@@ -912,9 +918,10 @@ function getUnapprovedPermissions(permissions, approved) {
     events: permissions.events.filter((name) => !base.events.includes(name)),
     libraryItems: permissions.libraryItems && !base.libraryItems,
     users: permissions.users && !base.users,
-    fullAccess: permissions.fullAccess && !base.fullAccess
+    fullAccess: permissions.fullAccess && !base.fullAccess,
+    htmlPages: !!permissions.htmlPages && !base.htmlPages
   }
-  const hasAdded = added.network.length || added.events.length || added.libraryItems || added.users || added.fullAccess
+  const hasAdded = added.network.length || added.events.length || added.libraryItems || added.users || added.fullAccess || added.htmlPages
   return hasAdded ? added : null
 }
 
@@ -935,7 +942,8 @@ function mergePermissions(a, b) {
     events: [...new Set([...a.events, ...b.events])],
     libraryItems: a.libraryItems || b.libraryItems,
     users: a.users || b.users,
-    fullAccess: a.fullAccess || b.fullAccess
+    fullAccess: a.fullAccess || b.fullAccess,
+    htmlPages: !!(a.htmlPages || b.htmlPages)
   }
 }
 
@@ -950,7 +958,16 @@ function describePermissions(permissions) {
   if (permissions.events.length) parts.push(`server events ${permissions.events.join(', ')}`)
   if (permissions.libraryItems) parts.push('read library items')
   if (permissions.users) parts.push('look up users')
+  if (permissions.htmlPages) parts.push('show pages with its own HTML and scripts')
   return parts.join('; ') || 'none'
+}
+
+/**
+ * @param {*} value
+ * @returns {boolean} whether value is a path of a file in a plugin's "ui" folder, relative to it
+ */
+function isUiFilePath(value) {
+  return typeof value === 'string' && UI_FILE_REGEX.test(value)
 }
 
 /**
@@ -972,8 +989,13 @@ function validatePages(pages, errors) {
       if (typeof page.icon !== 'string' || !ICON_REGEX.test(page.icon)) errors.push(`"${path}.icon" must be the name of a Material Symbols icon, like "bar_chart"`)
       else icon = page.icon
     }
+    let html = null
+    if (page.html !== undefined && page.html !== null) {
+      if (!isUiFilePath(page.html) || !/\.html?$/i.test(page.html)) errors.push(`"${path}.html" must be the path of an .html file in the plugin's "${PLUGIN_UI_FOLDER}" folder, like "reports.html"`)
+      else html = page.html
+    }
     /** @type {PluginPage} */
-    const normalized = { name: page.name, label: page.label, icon, access }
+    const normalized = { name: page.name, label: page.label, icon, access, html }
     copyTranslationKeys(page, normalized, ['labelKey'], path, errors)
     return normalized
   })
@@ -1091,6 +1113,9 @@ function validatePluginManifest(manifest) {
     permissions: validatePermissions(manifest.permissions, apiVersion, errors, { configFormFields: config?.formFields || [] })
   }
   copyTranslationKeys(manifest, normalized, ['descriptionKey'], '', errors)
+  normalized.pages.forEach((page, index) => {
+    if (page.html && !normalized.permissions.htmlPages && !normalized.permissions.fullAccess) errors.push(`"pages[${index}].html" needs the "htmlPages" permission`)
+  })
 
   return {
     manifest: errors.length ? null : normalized,
@@ -1204,6 +1229,8 @@ module.exports = {
   ROUTE_METHODS,
   ROUTE_ACCESS,
   PAGE_ACCESS,
+  PLUGIN_UI_FOLDER,
+  isUiFilePath,
   LANGUAGE_CODE_REGEX,
   SUPPORTED_API_VERSIONS,
   validatePluginManifest,

@@ -171,7 +171,7 @@ describe('PluginInstallManager', () => {
       const json = PluginInstallManager.toStagedJSON(staged)
       expect(json).to.include({ pluginId: PLUGIN_ID, name: 'Zip plugin', version: '1.0.0', description: 'Does things', apiVersion: 1, isInsecure: true, sha256: zip.sha256, installed: null })
       expect(json.origin).to.deep.equal({ type: 'url', url: zip.url })
-      expect(json.permissions).to.deep.equal({ network: ['api.example.com'], events: [], libraryItems: false, users: false, fullAccess: false })
+      expect(json.permissions).to.deep.equal({ network: ['api.example.com'], events: [], libraryItems: false, users: false, fullAccess: false, htmlPages: false })
       expect(json.expiresAt).to.equal(staged.createdAt + 30 * 60 * 1000)
 
       // Only the staged folder is in the plugins folder, and nothing was installed or started

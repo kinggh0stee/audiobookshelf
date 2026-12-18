@@ -330,7 +330,7 @@ describe('PluginManager with plugins in their own process', function () {
       const json = PluginManager.toJSONForAdmin(plugin)
       expect(json.runsInOwnProcess).to.be.true
       expect(json.pid).to.equal(pid)
-      expect(json.permissions).to.deep.equal({ network: [], events: ['user.login'], libraryItems: false, users: false, fullAccess: false })
+      expect(json.permissions).to.deep.equal({ network: [], events: ['user.login'], libraryItems: false, users: false, fullAccess: false, htmlPages: false })
 
       const dataPath = Path.join(pluginsPath, '.data', PLUGIN_ID)
       const init = storage().init
@@ -729,7 +729,7 @@ describe('PluginManager with plugins in their own process', function () {
       expect(pagesFor(admin)).to.deep.equal(['reports', 'mine', 'broken'])
       expect(pagesFor(root)).to.deep.equal(['reports', 'mine', 'settings', 'broken'])
       const [reports] = PluginManager.getPluginsForUser(root).find((p) => p.id === PLUGIN_ID).pages
-      expect(reports).to.deep.equal({ name: 'reports', label: 'Reports', labelKey: null, icon: 'flag' })
+      expect(reports).to.deep.equal({ name: 'reports', label: 'Reports', labelKey: null, icon: 'flag', type: 'blocks' })
     })
 
     it('should give the checked page content', async () => {

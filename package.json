@@ -28,7 +28,8 @@
   "pkg": {
     "assets": [
       "node_modules/sqlite3/lib/binding/**/*.node",
-      "dist-server/server/migrations/*.js"
+      "dist-server/server/migrations/*.js",
+      "server/plugin-frame/*"
     ],
     "scripts": [
       "dist-server/index.js",

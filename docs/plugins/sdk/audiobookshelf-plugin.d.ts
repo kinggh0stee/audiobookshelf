@@ -172,6 +172,11 @@ export interface ManifestPage {
   icon?: string | null
   /** Defaults to "admin" */
   access?: Access
+  /**
+   * An .html file in the plugin's "ui" folder, like "chart.html". The web app shows it in a sandboxed frame
+   * instead of calling onPage. Needs the "htmlPages" permission.
+   */
+  html?: string | null
 }
 
 export interface ManifestJob {
@@ -215,6 +220,8 @@ export interface Permissions {
   users?: boolean
   /** Run inside the server process, with context.internals and full access to the server. Includes every other permission. */
   fullAccess?: boolean
+  /** Show pages with the plugin's own HTML and scripts ("html" in "pages"), in a sandboxed frame */
+  htmlPages?: boolean
 }
 
 export interface PluginManifest {

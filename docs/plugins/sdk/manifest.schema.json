@@ -750,6 +750,11 @@
         "access": {
           "enum": ["user", "admin", "root"],
           "description": "user (every user), admin (admins and the root user) or root. Defaults to admin."
+        },
+        "html": {
+          "type": ["string", "null"],
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}){0,9}\\.[hH][tT][mM][lL]?$",
+          "description": "An .html file in the plugin's \"ui\" folder, shown in a sandboxed frame instead of calling onPage. Needs the \"htmlPages\" permission."
         }
       }
     },
@@ -878,6 +883,10 @@
         "fullAccess": {
           "type": "boolean",
           "description": "Run inside the server process with context.internals and full access to the server"
+        },
+        "htmlPages": {
+          "type": "boolean",
+          "description": "Show pages with the plugin's own HTML and scripts (\"html\" in \"pages\"), in a sandboxed frame"
         }
       }
     }

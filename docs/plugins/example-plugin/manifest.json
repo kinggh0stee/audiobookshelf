@@ -11,7 +11,8 @@
     "network": [{ "configField": "webhookUrl" }],
     "events": ["mediaProgress.finished"],
     "libraryItems": true,
-    "users": true
+    "users": true,
+    "htmlPages": true
   },
   "config": {
     "description": "Reports are kept in the plugin's storage and in the server log. Set a webhook URL to also send them, as JSON, to another service.",
@@ -182,7 +183,10 @@
     { "method": "GET", "path": "/reports", "access": "admin" },
     { "method": "DELETE", "path": "/reports/:libraryItemId", "access": "admin" }
   ],
-  "pages": [{ "name": "reports", "label": "Issue reports", "labelKey": "PanelReports", "icon": "report", "access": "admin" }],
+  "pages": [
+    { "name": "reports", "label": "Issue reports", "labelKey": "PanelReports", "icon": "report", "access": "admin" },
+    { "name": "reportChart", "label": "Issue report chart", "icon": "bar_chart", "access": "admin", "html": "report-chart.html" }
+  ],
   "localization": {
     "de": {
       "PluginDescription": "Benutzer können Probleme mit Titeln und Episoden melden. Admins sehen die Meldungen, und das Plugin kann Meldungen und beendete Titel an einen Webhook senden.",
