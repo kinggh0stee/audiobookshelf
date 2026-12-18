@@ -1838,6 +1838,13 @@ for (const hook of ['onAction', 'onPanel', 'onJob', 'onRequest', 'onMetadataSear
 
       const count = await PluginManager.runAction(plugin, PluginManager.getExtension(plugin, 'showReportCount'), { user: { ...user, type: 'admin' }, libraryItem }, {})
       expect(count.message).to.equal('1 report(s). Latest from reader: audio')
+
+      // The longest details still make a valid panel row
+      await PluginManager.runAction(plugin, PluginManager.getExtension(plugin, 'reportItem'), { user, libraryItem }, { issue: 'other', details: 'x'.repeat(2000) })
+      const { panel, error } = await PluginManager.getPanel(plugin, PluginManager.getExtension(plugin, 'reportsPanel'), { ...user, type: 'admin' }, { libraryItem })
+      expect(error).to.equal(undefined)
+      expect(panel.rows.map((row) => row.value.length)).to.deep.equal([2000, 'audio: Crackling'.length])
+      expect(panel.rows[0].value.endsWith('…')).to.be.true
     })
 
     it('should reject a webhook URL that is not http(s)', async () => {

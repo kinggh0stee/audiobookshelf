@@ -846,8 +846,8 @@ All routes return `404` when plugins are off.
 | `POST /api/plugins/:id/jobs/:jobName/run` | admin | Runs a job now. `202` with `{ job }`. `409` if the job is already running or the plugin does not run. |
 | `POST /api/plugins/:id/action` | users | Body `{ "extension": "name", "entityId": "...", "data": { ... } }`. `entityId` is the id of the library item, episode, library, series or author, depending on the target. Runs `onAction`. |
 | `GET /api/plugins/:id/panels/:extension?entityId=…` | users | Runs `onPanel` for a panel extension and returns `{ panel }`. `panel` is `null` when there is nothing to show. |
-| `GET /api/plugins/:id/pages/:page?language=de` | the page | Runs `onPage` and returns `{ plugin, page, content }`. `content` holds the checked `title` and `blocks`. |
-| `POST /api/plugins/:id/pages/:page/action` | the page | Body `{ "action": "name", "rowId": "...", "values": { ... }, "language": "de" }`. Runs `onPageAction` if the action is on the page, and returns `{ message }`. `404` if it is not, `400` for invalid values or an `{ error }`. |
+| `GET /api/plugins/:id/pages/:page?lang=de` | the page | Runs `onPage` and returns `{ plugin, page, content }`. `content` holds the checked `title` and `blocks`. |
+| `POST /api/plugins/:id/pages/:page/action` | the page | Body `{ "action": "name", "rowId": "...", "values": { ... }, "lang": "de" }`. Runs `onPageAction` if the action is on the page, and returns `{ message }`. `404` if it is not, `400` for invalid values or an `{ error }`. |
 | `GET /api/plugins/extensions?lang=de` | users | `{ plugins, capabilities }`: the extensions the user can use, grouped by plugin, and [what clients can be sent](#for-app-developers). With `lang`, `strings` holds each plugin's translations for that language. |
 | `GET /api/plugins/:id/logs?after=…` | admin | `{ entries }`: the plugin's [recent log lines](#plugin-logs), oldest first, each `{ id, timestamp, level, source, message }`. `source` is `plugin` or `server`. With `after`, only lines with a higher `id`. |
 | `DELETE /api/plugins/:id/logs` | admin | Clears the plugin's recent log lines. The server log keeps them. |
@@ -892,9 +892,11 @@ Plugins can add actions, panels, pages and settings that apps show. The web clie
 - Every plugin page can be opened in the web client at `/plugins/{pluginId}/{pageName}`, below the server's address and base path. An app can open it there instead of showing it itself.
 - Run actions with `POST /api/plugins/:id/action` and load panels and pages with the routes above. The server checks access, so an app does not need to.
 
+The [app guide](apps.md) explains each step, with examples. [`app-client/pluginAppClient.js`](app-client/pluginAppClient.js) is a reference client with no dependencies that apps can copy, and the guide describes a patch that adds plugin actions and panels to the mobile app.
+
 ## Not done yet
 
 - Stronger isolation. The permission model and the network limits catch mistakes, but they do not stop a plugin written to get around them, and they are missing in `pkg` builds. Running plugins in containers, or with operating system sandboxes, would.
-- Extensions in the mobile apps. The apps do not show plugin actions, panels, pages or user settings yet. The server tells them [what plugins can add](#for-app-developers), so they can add support for it over time.
+- Plugin pages and user settings in the mobile apps. The [mobile app patch](apps.md#mobile-app-patch) shows actions and panels; pages open in the web client.
 - Plugin pages with their own HTML and scripts, in a sandboxed iframe, for what blocks cannot show.
 - Revoking a signing key. An author whose key was stolen cannot mark it as revoked; servers that trust it keep accepting it until the root user removes it.
