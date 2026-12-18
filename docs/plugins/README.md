@@ -138,6 +138,36 @@ Indexes are cached for 15 minutes. **Refresh** on the Available tab downloads th
 
 See [`repository.example.json`](repository.example.json).
 
+```json
+{
+  "name": "My Plugins",
+  "description": "Plugins by me",
+  "plugins": [
+    {
+      "id": "4f0e7e0c-5b52-4c38-9a5f-2b8a1f0d6c11",
+      "name": "Example Plugin",
+      "owner": "you",
+      "description": "What the plugin does",
+      "repositoryUrl": "https://github.com/you/abs-example-plugin",
+      "documentationUrl": "https://github.com/you/abs-example-plugin#readme",
+      "publicKey": "1PoO/xa9UZPedDVc0R3E981sSWehQzsIPKAEZqcG1Q8=",
+      "releases": [
+        {
+          "version": "1.0.0",
+          "apiVersion": 1,
+          "requiredServerVersion": ">=2.40.0",
+          "downloadUrl": "releases/example-plugin-1.0.0.zip",
+          "sha256": "9f2c…",
+          "permissions": { "network": ["api.example.com"] },
+          "changelog": "First release",
+          "releasedAt": "2026-12-01"
+        }
+      ]
+    }
+  ]
+}
+```
+
 | Key                                           | Required | Description                                                                                                     |
 | --------------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------- |
 | `name`                                        | yes      | Name of the repository                                                                                          |
@@ -441,7 +471,44 @@ Pages are listed in the plugin page menu, the extension icon in the app bar, for
 
 When a user opens a page, the server calls `onPage(context, pageName, request)`. `request.language` is the language of the web client, such as `de`. The hook returns the title and blocks of the page:
 
-[`example-plugin`](example-plugin/index.js) has a complete page, with `onPage` and `onPageAction`.
+```js
+module.exports.onPage = async (context, pageName, request) => {
+  const reports = context.storage.get('reports') || []
+  return {
+    title: 'Issue reports',
+    blocks: [
+      { type: 'stats', items: [{ label: 'Open reports', value: reports.length }] },
+      {
+        type: 'table',
+        columns: [
+          { key: 'title', label: 'Item' },
+          { key: 'issue', label: 'Issue' }
+        ],
+        rows: reports.map((r) => ({ id: r.id, title: r.title, issue: r.issue })),
+        rowActions: [{ name: 'resolve', label: 'Resolve', style: 'success' }],
+        emptyText: 'No open reports'
+      },
+      { type: 'buttons', buttons: [{ name: 'resolveAll', label: 'Resolve all', style: 'error', confirm: 'Resolve all reports?' }] }
+    ]
+  }
+}
+
+module.exports.onPageAction = async (context, pageName, actionName, data) => {
+  if (actionName === 'resolve') {
+    const reports = context.storage.get('reports') || []
+    await context.storage.set(
+      'reports',
+      reports.filter((r) => r.id !== data.rowId)
+    )
+    return { message: 'Report resolved' }
+  }
+  if (actionName === 'resolveAll') {
+    await context.storage.set('reports', [])
+    return { message: 'All reports resolved' }
+  }
+  return { error: `Unknown action "${actionName}"` }
+}
+```
 
 | Block     | Keys                                                                                                                                                                                                                               |
 | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -468,7 +535,18 @@ A page with `html` shows a file from the plugin's `ui` folder, with the plugin's
 "pages": [{ "name": "reportChart", "label": "Issue report chart", "icon": "bar_chart", "access": "admin", "html": "report-chart.html" }]
 ```
 
-The page itself is [`example-plugin/ui/report-chart.html`](example-plugin/ui/report-chart.html).
+```html
+<!-- ui/report-chart.html -->
+<link rel="stylesheet" href="_abs/style.css" />
+<script src="_abs/frame.js"></script>
+<p id="summary">Loading…</p>
+<script>
+  abs.ready.then(async (context) => {
+    const { reports } = await abs.get('/reports') // the plugin's own route, GET /reports
+    document.getElementById('summary').textContent = `${reports.length} open report(s)`
+  })
+</script>
+```
 
 The web client shows the file in a sandboxed frame. The page cannot get to the web client or the user's session:
 
@@ -581,6 +659,24 @@ Every text in the manifest can have a translation key next to it: `labelKey` for
 The web client shows the text in the language the user chose. For a language with a region, such as `de-at`, it falls back to the language without region (`de`), then to the text in the manifest. Language codes are those of the web client, in lower case. Keys start with a letter and contain letters, numbers, `.`, `_` and `-`. `localization` can be at most 256 KB of JSON. Metadata provider labels, plugin names, and text that hooks return are not translated.
 
 ### index.js
+
+```js
+// Required: called when the plugin starts
+module.exports.init = async (context) => {}
+
+// Optional: called when the plugin stops
+module.exports.shutdown = async (context) => {}
+
+// Required if the manifest has extensions with actions: called when a user runs an extension
+module.exports.onAction = async (context, actionName, target, data) => {
+  return { message: 'Done' } // or { error: 'Something went wrong' }
+}
+
+// Optional: called when an admin saves the plugin settings, before they are stored
+module.exports.onConfigSave = async (context, config) => {
+  // return { error: '...' } to reject the settings
+}
+```
 
 | Hook               | Arguments                             | Called                                                                                                        | Time limit                                    |
 | ------------------ | ------------------------------------- | ------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
