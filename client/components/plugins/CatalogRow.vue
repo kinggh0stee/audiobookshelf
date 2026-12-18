@@ -10,6 +10,10 @@
       </div>
       <p class="text-sm text-gray-400">{{ subtitle }}</p>
       <p v-if="plugin.description" class="text-sm text-gray-200 pt-1">{{ plugin.description }}</p>
+      <p v-if="signingKeyText" class="flex items-center text-sm pt-1 break-words" :class="signingKeyClass">
+        <span class="material-symbols text-base mr-1">{{ isTrustedKey ? 'verified_user' : 'shield' }}</span
+        >{{ signingKeyText }}
+      </p>
 
       <div v-if="documentationUrl || repositoryUrl" class="flex flex-wrap items-center pt-1 text-sm">
         <a v-if="documentationUrl" :href="documentationUrl" target="_blank" rel="noopener noreferrer" class="flex items-center text-blue-400 hover:underline mr-6"><span class="material-symbols text-base mr-1">menu_book</span>{{ $strings.LabelDocumentation }}</a>
@@ -35,6 +39,8 @@
 </template>
 
 <script>
+import { describeSigningKey, getTrustedKeyName } from '@/plugins/pluginSigning'
+
 /**
  * A plugin from a plugin repository on the plugins page.
  * Emits install with the plugin, the selected version and the text of the install button.
@@ -49,6 +55,11 @@ export default {
     repositoryName: {
       type: String,
       default: null
+    },
+    /** Publisher keys the root user trusts, from GET /api/plugins/signing */
+    trustedKeys: {
+      type: Array,
+      default: () => []
     },
     /** Installs are root only */
     canManage: Boolean,
@@ -69,6 +80,16 @@ export default {
     }
   },
   computed: {
+    /** The repository lists the key its releases are signed with. The server checks it when installing. */
+    signingKeyText() {
+      return this.plugin.signingKey ? describeSigningKey(this.plugin.signingKey, this.trustedKeys, this) : null
+    },
+    isTrustedKey() {
+      return !!this.plugin.signingKey && !!getTrustedKeyName(this.plugin.signingKey.publicKey, this.trustedKeys)
+    },
+    signingKeyClass() {
+      return this.isTrustedKey ? 'text-success' : 'text-gray-200'
+    },
     subtitle() {
       return [this.plugin.owner, this.repositoryName].filter(Boolean).join(' · ')
     },

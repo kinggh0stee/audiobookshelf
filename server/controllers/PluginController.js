@@ -2,6 +2,7 @@ const { Request, Response, NextFunction } = require('express')
 const Logger = require('../Logger')
 const PluginManager = require('../managers/PluginManager')
 const PluginRepositoryManager = require('../managers/PluginRepositoryManager')
+const PluginSigningManager = require('../managers/PluginSigningManager')
 const PluginInstallManager = require('../managers/PluginInstallManager')
 const fs = require('../libs/fsExtra')
 
@@ -535,6 +536,65 @@ class PluginController {
       })
     } catch (error) {
       sendError(res, error, 'remove plugin repository')
+    }
+  }
+
+  /**
+   * GET: /api/plugins/signing
+   * Whether plugins must be signed, and the publisher keys the root user trusts
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async getSigning(req, res) {
+    res.json(await PluginSigningManager.toJSON())
+  }
+
+  /**
+   * PATCH: /api/plugins/signing
+   * Body: { requireSignatures: boolean }. Root only
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async updateSigning(req, res) {
+    try {
+      await PluginSigningManager.setRequireSignatures(req.body?.requireSignatures)
+      res.json(await PluginSigningManager.toJSON())
+    } catch (error) {
+      sendError(res, error, 'update plugin signing settings')
+    }
+  }
+
+  /**
+   * POST: /api/plugins/signing/keys
+   * Body: { publicKey: string, name: string }. Root only
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async addTrustedKey(req, res) {
+    try {
+      await PluginSigningManager.addTrustedKey({ publicKey: req.body?.publicKey, name: req.body?.name })
+      res.json(await PluginSigningManager.toJSON())
+    } catch (error) {
+      sendError(res, error, 'add trusted key')
+    }
+  }
+
+  /**
+   * DELETE: /api/plugins/signing/keys/:keyId
+   * keyId: the key id without spaces. Root only
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   */
+  async removeTrustedKey(req, res) {
+    try {
+      await PluginSigningManager.removeTrustedKey(req.params.keyId)
+      res.json(await PluginSigningManager.toJSON())
+    } catch (error) {
+      sendError(res, error, 'remove trusted key')
     }
   }
 

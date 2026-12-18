@@ -57,6 +57,22 @@ The Plugins page lists the [permissions](#isolation-and-permissions) each plugin
 
 Plugins installed from a repository, a zip file or a link by the root user are approved when they are installed. Plugins in the development plugins folder need no approval.
 
+### Signatures
+
+Plugin authors can [sign their plugins](#sign-a-plugin) with an Ed25519 key. The signature is in `signature.json` at the top of the plugin folder, and covers the plugin's id, its version and all its other files. The Plugins page shows whether each plugin is signed, and with which key.
+
+The server checks the signature whenever a plugin is installed, updated or approved, whether it comes from a repository, a zip file or a link:
+
+- A plugin with an invalid signature, for example one whose files were changed after it was signed, is refused.
+- The first signed version that is installed decides the plugin's key. Later versions must be signed with the same key, or with a trusted key. An update that is not signed, or is signed with another key, is refused, so whoever takes over a repository or a download link cannot replace the plugin with their own code. The key is kept when the plugin is uninstalled without deleting its data.
+- A repository can list the key a plugin's releases are signed with. Releases that are not signed with it are refused.
+- **Trusted keys**, on the Signing tab, are the public keys of authors the root user trusts. Plugins signed with one show the name the root user gave it. An update signed with a trusted key can replace the key a plugin was signed with, for example when its author moved to a new key.
+- With **Require signatures** on, plugins that are not signed cannot be installed, updated or approved. Plugins that were approved before keep running.
+
+Plugins in the development plugins folder are not checked. A key id, such as `1a2b 3c4d 5e6f 7a8b`, is the first 16 hex digits of the sha256 of the public key.
+
+A signature says who made a plugin, not that its code is safe. Check the permissions a plugin asks for whether it is signed or not.
+
 ### Installing from a file or a link
 
 Plugins that are not in a repository can be installed from their zip file. On the **Installed** tab, the root user either clicks **Upload zip file**, or enters a link to the zip and clicks **Check plugin**.
@@ -88,7 +104,7 @@ The Installed tab shows where each plugin came from: the link, or the name of th
 
 While plugins are on, only the root user can restore or upload backups, or change the backup folder. A backup is a database file that anyone can edit, and restoring one replaces every user, the root user included.
 
-A restore keeps which plugins are approved and enabled, where they were installed from, and the list of plugin repositories, as they were before the restore. Plugin settings and stored data come from the backup. A plugin that was not in the database before the restore needs approval again. After the restore, all plugins are stopped and started again.
+A restore keeps which plugins are approved and enabled, where they were installed from, the keys they were signed with, the list of plugin repositories and the signing settings, as they were before the restore. Plugin settings and stored data come from the backup. A plugin that was not in the database before the restore needs approval again. After the restore, all plugins are stopped and started again.
 
 ### Development plugins folder
 
@@ -134,6 +150,7 @@ See [`repository.example.json`](repository.example.json).
       "description": "What the plugin does",
       "repositoryUrl": "https://github.com/you/abs-example-plugin",
       "documentationUrl": "https://github.com/you/abs-example-plugin#readme",
+      "publicKey": "1PoO/xa9UZPedDVc0R3E981sSWehQzsIPKAEZqcG1Q8=",
       "releases": [
         {
           "version": "1.0.0",
@@ -151,24 +168,25 @@ See [`repository.example.json`](repository.example.json).
 }
 ```
 
-| Key                                           | Required | Description                                                          |
-| --------------------------------------------- | -------- | -------------------------------------------------------------------- |
-| `name`                                        | yes      | Name of the repository                                               |
-| `description`                                 | no       |                                                                      |
-| `plugins`                                     | yes      | Array of plugins                                                     |
-| `plugins[].id`                                | yes      | The `id` in the plugin's manifest                                    |
-| `plugins[].name`                              | yes      |                                                                      |
-| `plugins[].owner`, `description`              | no       |                                                                      |
-| `plugins[].repositoryUrl`, `documentationUrl` | no       | http(s) URLs, linked on the Available tab                            |
-| `plugins[].releases`                          | yes      | Array of releases, in any order                                      |
-| `releases[].version`                          | yes      | semver version. Must match the `version` in the zip's manifest.      |
-| `releases[].apiVersion`                       | no       | Plugin API version the release uses. Defaults to `0`.                |
-| `releases[].requiredServerVersion`            | no       | semver range of the server versions the release works with           |
-| `releases[].downloadUrl`                      | yes      | URL of the zip, absolute or relative to the index URL                |
-| `releases[].sha256`                           | yes      | sha256 of the zip, in hex, for example from `sha256sum`              |
-| `releases[].permissions`                      | no       | The `permissions` in the release's manifest, shown before installing |
-| `releases[].changelog`                        | no       | Shown under the version                                              |
-| `releases[].releasedAt`                       | no       | Date, for example `2026-12-01`                                       |
+| Key                                           | Required | Description                                                                                                     |
+| --------------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------- |
+| `name`                                        | yes      | Name of the repository                                                                                          |
+| `description`                                 | no       |                                                                                                                 |
+| `plugins`                                     | yes      | Array of plugins                                                                                                |
+| `plugins[].id`                                | yes      | The `id` in the plugin's manifest                                                                               |
+| `plugins[].name`                              | yes      |                                                                                                                 |
+| `plugins[].owner`, `description`              | no       |                                                                                                                 |
+| `plugins[].repositoryUrl`, `documentationUrl` | no       | http(s) URLs, linked on the Available tab                                                                       |
+| `plugins[].publicKey`                         | no       | The key the plugin's releases are [signed](#signatures) with. Releases that are not signed with it are refused. |
+| `plugins[].releases`                          | yes      | Array of releases, in any order                                                                                 |
+| `releases[].version`                          | yes      | semver version. Must match the `version` in the zip's manifest.                                                 |
+| `releases[].apiVersion`                       | no       | Plugin API version the release uses. Defaults to `0`.                                                           |
+| `releases[].requiredServerVersion`            | no       | semver range of the server versions the release works with                                                      |
+| `releases[].downloadUrl`                      | yes      | URL of the zip, absolute or relative to the index URL                                                           |
+| `releases[].sha256`                           | yes      | sha256 of the zip, in hex, for example from `sha256sum`                                                         |
+| `releases[].permissions`                      | no       | The `permissions` in the release's manifest, shown before installing                                            |
+| `releases[].changelog`                        | no       | Shown under the version                                                                                         |
+| `releases[].releasedAt`                       | no       | Date, for example `2026-12-01`                                                                                  |
 
 Entries that are not valid are skipped and listed on the Repositories tab. Releases that need another server version or plugin API version are listed, with the reason, but cannot be installed.
 
@@ -729,6 +747,32 @@ node --test               # run the plugin's tests
 
 To try it on a server, put the folder in a [development plugins folder](#development-plugins-folder), or start the server with `ALLOW_PLUGINS=1 DEV_PLUGINS_PATH=/path/to/folder-with-plugins`. The server reloads the plugin when you save a file.
 
+### Sign a plugin
+
+[`sign-plugin.js`](sign-plugin.js) creates a signing key, and signs and checks plugin folders:
+
+```sh
+node docs/plugins/sign-plugin.js keygen --out ~/keys/abs-plugins.pem   # once
+node docs/plugins/sign-plugin.js sign my-plugin --key ~/keys/abs-plugins.pem
+node docs/plugins/sign-plugin.js verify my-plugin
+```
+
+`keygen` writes the private key, readable only by you, and prints the public key and its key id. Keep the private key secret, outside the plugin folder and out of version control. Publish the public key, for example in the plugin's README and as `publicKey` in your [repository index](#repository-index), so people can add it to their trusted keys.
+
+`sign` writes `signature.json`. Sign the folder after the last change to its files, including `manifest.json`, then zip it. The signature covers:
+
+```text
+audiobookshelf-plugin-signature
+format: 1
+id: <the manifest id, lowercase>
+version: <the manifest version>
+files: <hash of the plugin files>
+```
+
+The hash of the plugin files is the sha256 of one line per file, `<path>\0<sha256 of the file>\n`, for every file except `signature.json` at the top, sorted by path. Paths are relative to the plugin folder and use `/`; symlinks are followed and `.git` folders are skipped. `signature.json` is `{ "version": 1, "publicKey": "<base64>", "signature": "<base64>" }`: the raw 32-byte Ed25519 public key and the Ed25519 signature.
+
+Signing with a new key: plugins installed with the old key refuse updates signed with the new one, unless their server trusts the new key. Sign the last release with the old key, and ask people to add the new key to their trusted keys, or keep signing with the old key.
+
 ### Types
 
 [`sdk/audiobookshelf-plugin.d.ts`](sdk/audiobookshelf-plugin.d.ts) describes the manifest, the `context`, every hook, server events and their payloads, and what hooks can return, such as page blocks and panels. Editors that understand TypeScript, like VS Code, use it in JavaScript files too:
@@ -783,36 +827,40 @@ Like the server, the kit copies values as JSON between the test and the plugin, 
 
 All routes return `404` when plugins are off.
 
-| Route                                               | Access    | Description                                                                                                                                                                                                                                                                                                                             |
-| --------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/plugins`                                  | admin     | Every plugin folder found, with status, errors, manifest, `permissions`, settings, and `runsInOwnProcess` and `pid`. Passwords are left out: `secretsSet` lists the password fields that have a value. Also `pluginsPath`, `devPluginsPath`, `loadError`, the server `events`, and `hasPermissionModel`.                                |
-| `GET /api/plugins/:id`                              | admin     | One plugin, with its `jobs` (schedule, `isRunning`, `lastRun`) and its `metadataProviders`                                                                                                                                                                                                                                              |
-| `POST /api/plugins/:id/config`                      | admin     | Body `{ "config": { ... } }`. Validates the settings, calls `onConfigSave` if the plugin runs, and saves them. An empty password keeps the saved one, `null` removes it.                                                                                                                                                                |
-| `POST /api/plugins/:id/enable`                      | root      | Body `{ "hash": "..." }`, the `hash` from `GET /api/plugins`, needed when the plugin needs approval. Approves and starts the plugin. `409` if the files changed.                                                                                                                                                                        |
-| `POST /api/plugins/:id/disable`                     | root      | Stops the plugin until it is enabled again                                                                                                                                                                                                                                                                                              |
-| `POST /api/plugins/:id/reload`                      | root      | Stops the plugin, reads its files again, and starts it if it is enabled and approved                                                                                                                                                                                                                                                    |
-| `DELETE /api/plugins/:id?deleteData=1`              | root      | Stops the plugin and deletes its folder. With `deleteData=1`, also its settings and storage, and those of every user.                                                                                                                                                                                                                   |
-| `POST /api/plugins/reload`                          | root      | Stops all plugins, reads the plugins folders again and starts the enabled ones                                                                                                                                                                                                                                                          |
-| `POST /api/plugins/:id/jobs/:jobName/run`           | admin     | Runs a job now. `202` with `{ job }`. `409` if the job is already running or the plugin does not run.                                                                                                                                                                                                                                   |
-| `POST /api/plugins/:id/action`                      | users     | Body `{ "extension": "name", "entityId": "...", "data": { ... } }`. `entityId` is the id of the library item, episode, library, series or author, depending on the target. Runs `onAction`.                                                                                                                                             |
-| `GET /api/plugins/:id/panels/:extension?entityId=…` | users     | Runs `onPanel` for a panel extension and returns `{ panel }`. `panel` is `null` when there is nothing to show.                                                                                                                                                                                                                          |
-| `GET /api/plugins/:id/pages/:page?language=de`      | the page  | Runs `onPage` and returns `{ plugin, page, content }`. `content` holds the checked `title` and `blocks`.                                                                                                                                                                                                                                |
-| `POST /api/plugins/:id/pages/:page/action`          | the page  | Body `{ "action": "name", "rowId": "...", "values": { ... }, "language": "de" }`. Runs `onPageAction` if the action is on the page, and returns `{ message }`. `404` if it is not, `400` for invalid values or an `{ error }`.                                                                                                          |
-| `GET /api/plugins/extensions?lang=de`               | users     | `{ plugins, capabilities }`: the extensions the user can use, grouped by plugin, and [what clients can be sent](#for-app-developers). With `lang`, `strings` holds each plugin's translations for that language.                                                                                                                        |
-| `GET /api/plugins/:id/logs?after=…`                 | admin     | `{ entries }`: the plugin's [recent log lines](#plugin-logs), oldest first, each `{ id, timestamp, level, source, message }`. `source` is `plugin` or `server`. With `after`, only lines with a higher `id`.                                                                                                                            |
-| `DELETE /api/plugins/:id/logs`                      | admin     | Clears the plugin's recent log lines. The server log keeps them.                                                                                                                                                                                                                                                                        |
-| `GET /api/plugins/user-settings`                    | users     | The running plugins with `userConfig`, with the user's settings. Passwords are left out.                                                                                                                                                                                                                                                |
-| `POST /api/plugins/:id/user-config`                 | users     | Body `{ "config": { ... } }`. Validates the user's settings, calls `onUserConfigSave`, and saves them.                                                                                                                                                                                                                                  |
-| `/api/plugins/:id/routes/...`                       | the route | The plugin's [API routes](#api-routes)                                                                                                                                                                                                                                                                                                  |
-| `GET /api/plugins/repositories`                     | admin     | The plugin repositories                                                                                                                                                                                                                                                                                                                 |
-| `POST /api/plugins/repositories`                    | root      | Body `{ "url": "..." }`. Downloads the index and adds the repository if the index is valid.                                                                                                                                                                                                                                             |
-| `DELETE /api/plugins/repositories/:id`              | root      | Removes a repository. Its plugins stay installed.                                                                                                                                                                                                                                                                                       |
-| `GET /api/plugins/catalog?refresh=1`                | admin     | The plugins in all repositories, with what can be installed. `refresh=1` downloads the indexes again.                                                                                                                                                                                                                                   |
-| `POST /api/plugins/install/url`                     | root      | Body `{ "url": "https://..." }`. Downloads a plugin zip and checks it without installing it. Returns `{ staged }`: its `id`, the plugin's `pluginId`, `name`, `version`, `permissions` and `configFormFields`, its `origin`, `isInsecure` for http links, `sha256`, the `installed` version if there is one, and `expiresAt`.           |
-| `POST /api/plugins/install/upload`                  | root      | Multipart form with one zip in the `file` field. Checks the plugin without installing it and returns `{ staged }`, like `install/url`. `413` if the file is too big.                                                                                                                                                                    |
-| `POST /api/plugins/install/staged/:id`              | root      | Body `{ "permissions": { ... } }`. Installs or updates a plugin from `install/url` or `install/upload`, like `POST /api/plugins/install`. `404` if it was not found or expired.                                                                                                                                                         |
-| `DELETE /api/plugins/install/staged/:id`            | root      | Removes a checked plugin without installing it                                                                                                                                                                                                                                                                                          |
-| `POST /api/plugins/install`                         | root      | Body `{ "repositoryId": "...", "pluginId": "...", "version": "1.0.0", "permissions": { ... } }`. Installs or updates a plugin. Without `version`, installs the newest version that works with this server. `permissions` are the permissions the root user was shown: a plugin that needs more is installed with `needsApproval: true`. |
+| Route | Access | Description |
+| --- | --- | --- |
+| `GET /api/plugins` | admin | Every plugin folder found, with status, errors, manifest, `permissions`, settings, `runsInOwnProcess` and `pid`, its `signature` (`status`: `unsigned`, `valid` or `invalid`, with `publicKey`, `keyId` and `error`) and `signingKey`, the key the approved version was signed with. Passwords are left out: `secretsSet` lists the password fields that have a value. Also `pluginsPath`, `devPluginsPath`, `loadError`, the server `events`, and `hasPermissionModel`. |
+| `GET /api/plugins/:id` | admin | One plugin, with its `jobs` (schedule, `isRunning`, `lastRun`) and its `metadataProviders` |
+| `POST /api/plugins/:id/config` | admin | Body `{ "config": { ... } }`. Validates the settings, calls `onConfigSave` if the plugin runs, and saves them. An empty password keeps the saved one, `null` removes it. |
+| `POST /api/plugins/:id/enable` | root | Body `{ "hash": "..." }`, the `hash` from `GET /api/plugins`, needed when the plugin needs approval. Approves and starts the plugin. `409` if the files changed. |
+| `POST /api/plugins/:id/disable` | root | Stops the plugin until it is enabled again |
+| `POST /api/plugins/:id/reload` | root | Stops the plugin, reads its files again, and starts it if it is enabled and approved |
+| `DELETE /api/plugins/:id?deleteData=1` | root | Stops the plugin and deletes its folder. With `deleteData=1`, also its settings and storage, and those of every user. |
+| `POST /api/plugins/reload` | root | Stops all plugins, reads the plugins folders again and starts the enabled ones |
+| `POST /api/plugins/:id/jobs/:jobName/run` | admin | Runs a job now. `202` with `{ job }`. `409` if the job is already running or the plugin does not run. |
+| `POST /api/plugins/:id/action` | users | Body `{ "extension": "name", "entityId": "...", "data": { ... } }`. `entityId` is the id of the library item, episode, library, series or author, depending on the target. Runs `onAction`. |
+| `GET /api/plugins/:id/panels/:extension?entityId=…` | users | Runs `onPanel` for a panel extension and returns `{ panel }`. `panel` is `null` when there is nothing to show. |
+| `GET /api/plugins/:id/pages/:page?language=de` | the page | Runs `onPage` and returns `{ plugin, page, content }`. `content` holds the checked `title` and `blocks`. |
+| `POST /api/plugins/:id/pages/:page/action` | the page | Body `{ "action": "name", "rowId": "...", "values": { ... }, "language": "de" }`. Runs `onPageAction` if the action is on the page, and returns `{ message }`. `404` if it is not, `400` for invalid values or an `{ error }`. |
+| `GET /api/plugins/extensions?lang=de` | users | `{ plugins, capabilities }`: the extensions the user can use, grouped by plugin, and [what clients can be sent](#for-app-developers). With `lang`, `strings` holds each plugin's translations for that language. |
+| `GET /api/plugins/:id/logs?after=…` | admin | `{ entries }`: the plugin's [recent log lines](#plugin-logs), oldest first, each `{ id, timestamp, level, source, message }`. `source` is `plugin` or `server`. With `after`, only lines with a higher `id`. |
+| `DELETE /api/plugins/:id/logs` | admin | Clears the plugin's recent log lines. The server log keeps them. |
+| `GET /api/plugins/user-settings` | users | The running plugins with `userConfig`, with the user's settings. Passwords are left out. |
+| `POST /api/plugins/:id/user-config` | users | Body `{ "config": { ... } }`. Validates the user's settings, calls `onUserConfigSave`, and saves them. |
+| `/api/plugins/:id/routes/...` | the route | The plugin's [API routes](#api-routes) |
+| `GET /api/plugins/repositories` | admin | The plugin repositories |
+| `POST /api/plugins/repositories` | root | Body `{ "url": "..." }`. Downloads the index and adds the repository if the index is valid. |
+| `DELETE /api/plugins/repositories/:id` | root | Removes a repository. Its plugins stay installed. |
+| `GET /api/plugins/catalog?refresh=1` | admin | The plugins in all repositories, with what can be installed and the `signingKey` the repository lists. `refresh=1` downloads the indexes again. |
+| `GET /api/plugins/signing` | admin | `{ requireSignatures, trustedKeys }`. Each trusted key has `publicKey`, `keyId`, `name` and `addedAt`. |
+| `PATCH /api/plugins/signing` | root | Body `{ "requireSignatures": true }` |
+| `POST /api/plugins/signing/keys` | root | Body `{ "publicKey": "<base64>", "name": "..." }`. Adds a trusted key. |
+| `DELETE /api/plugins/signing/keys/:keyId` | root | Removes a trusted key. `keyId` is the key id without spaces. |
+| `POST /api/plugins/install/url` | root | Body `{ "url": "https://..." }`. Downloads a plugin zip and checks it without installing it. Returns `{ staged }`: its `id`, the plugin's `pluginId`, `name`, `version`, `permissions` and `configFormFields`, its `origin`, `isInsecure` for http links, `sha256`, its `signature`, `signatureRefusal` when the signing rules would refuse it, the `installed` version if there is one, and `expiresAt`. |
+| `POST /api/plugins/install/upload` | root | Multipart form with one zip in the `file` field. Checks the plugin without installing it and returns `{ staged }`, like `install/url`. `413` if the file is too big. |
+| `POST /api/plugins/install/staged/:id` | root | Body `{ "permissions": { ... } }`. Installs or updates a plugin from `install/url` or `install/upload`, like `POST /api/plugins/install`. `404` if it was not found or expired. |
+| `DELETE /api/plugins/install/staged/:id` | root | Removes a checked plugin without installing it |
+| `POST /api/plugins/install` | root | Body `{ "repositoryId": "...", "pluginId": "...", "version": "1.0.0", "permissions": { ... } }`. Installs or updates a plugin. Without `version`, installs the newest version that works with this server. `permissions` are the permissions the root user was shown: a plugin that needs more is installed with `needsApproval: true`. |
 
 When plugins are enabled, the login and `POST /api/authorize` responses include `plugins`: each running plugin's `id`, `name`, `version`, `hasUserConfig`, and the `extensions` and `pages` the user can use. They also include `pluginCapabilities`, see [For app developers](#for-app-developers). Plugin settings are never sent to non-admin users.
 
@@ -843,4 +891,4 @@ Plugins can add actions, panels, pages and settings that apps show. The web clie
 - Stronger isolation. The permission model and the network limits catch mistakes, but they do not stop a plugin written to get around them, and they are missing in `pkg` builds. Running plugins in containers, or with operating system sandboxes, would.
 - Extensions in the mobile apps. The apps do not show plugin actions, panels, pages or user settings yet. The server tells them [what plugins can add](#for-app-developers), so they can add support for it over time.
 - Plugin pages with their own HTML and scripts, in a sandboxed iframe, for what blocks cannot show.
-- Signed plugins. A repository's index and its zips usually come from the same place, so whoever controls a repository can serve any code.
+- Revoking a signing key. An author whose key was stolen cannot mark it as revoked; servers that trust it keep accepting it until the root user removes it.

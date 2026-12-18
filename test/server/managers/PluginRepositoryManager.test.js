@@ -14,6 +14,8 @@ const Logger = require('../../../server/Logger')
 const archiver = require('../../../server/libs/archiver')
 const PluginManager = require('../../../server/managers/PluginManager')
 const PluginRepositoryManager = require('../../../server/managers/PluginRepositoryManager')
+const { getKeyId } = require('../../../server/utils/pluginSignature')
+const { makeSigningKey, signFiles } = require('./pluginSigningTestUtils')
 const { parseRepositoryIndex, validateRepositoryUrl } = PluginRepositoryManager
 
 const PLUGIN_ID = '4b8f6a2e-6c1d-4f5e-9b3a-2d7c8e9f0a1b'
@@ -122,6 +124,7 @@ describe('PluginRepositoryManager', () => {
       expect(latest.version).to.equal('1.0.0')
       expect(latest.downloadUrl).to.equal('https://example.com/abs/releases/example-plugin-1.0.0.zip')
       expect(latest.permissions).to.deep.equal({ network: [{ configField: 'webhookUrl' }], events: ['mediaProgress.finished'], libraryItems: true, users: true, fullAccess: false })
+      expect(index.plugins[0].publicKey).to.be.a('string')
       expect(older.apiVersion).to.equal(0)
       // Plugins for API version 0 run inside the server
       expect(older.permissions.fullAccess).to.be.true
@@ -187,6 +190,23 @@ describe('PluginRepositoryManager', () => {
       expect(index.plugins.map((p) => p.name)).to.deep.equal(['Good'])
       expect(index.plugins[0].releases.map((r) => r.version)).to.deep.equal(['1.0.0'])
       expect(index.warnings).to.have.length(10)
+    })
+
+    it('should read the signing key of a plugin, and skip plugins with an invalid one', () => {
+      const publicKey = makeSigningKey().publicKey
+      const { index } = parseRepositoryIndex(
+        {
+          name: 'Signed',
+          plugins: [
+            { id: PLUGIN_ID, name: 'Signed', publicKey, releases: [release()] },
+            { id: OTHER_PLUGIN_ID, name: 'Bad key', publicKey: 'not a key', releases: [release()] }
+          ]
+        },
+        'https://example.com/index.json'
+      )
+      expect(index.plugins.map((p) => [p.name, p.publicKey])).to.deep.equal([['Signed', publicKey]])
+      expect(index.warnings).to.have.length(1)
+      expect(index.warnings[0]).to.match(/invalid "publicKey"/)
     })
 
     it('should reject indexes without a name or plugins', () => {
@@ -434,6 +454,28 @@ describe('PluginRepositoryManager', () => {
         const result = await PluginRepositoryManager.installPlugin({ repositoryId: repository.id, pluginId: PLUGIN_ID, permissions: { users: 'yes' } })
         expect(result.needsApproval).to.be.true
         expect(result.plugin.status).to.equal('awaitingApproval')
+      })
+
+      it('should only install releases signed with the key the repository lists', async () => {
+        const key = makeSigningKey()
+        const other = makeSigningKey()
+        const signed = await serveRelease('/p-1.0.0.zip', await signFiles(releaseFiles(), key.privateKey))
+        const wrongKey = await serveRelease('/p-2.0.0.zip', await signFiles(releaseFiles({ version: '2.0.0' }), other.privateKey))
+        const unsigned = await serveRelease('/p-3.0.0.zip', releaseFiles({ version: '3.0.0' }))
+        const repository = await PluginRepositoryManager.addRepository(serveIndex('/index.json', [{ id: PLUGIN_ID, name: 'Repo plugin', publicKey: key.publicKey, releases: [unsigned, wrongKey, signed] }]))
+
+        const [catalogPlugin] = (await PluginRepositoryManager.getCatalog()).plugins
+        expect(catalogPlugin.signingKey).to.deep.equal({ publicKey: key.publicKey, keyId: getKeyId(key.publicKey) })
+
+        let error = await PluginRepositoryManager.installPlugin({ repositoryId: repository.id, pluginId: PLUGIN_ID, version: '3.0.0' }).catch((e) => e)
+        expect(error.message).to.match(/this release is not signed/)
+        error = await PluginRepositoryManager.installPlugin({ repositoryId: repository.id, pluginId: PLUGIN_ID, version: '2.0.0' }).catch((e) => e)
+        expect(error.message).to.match(/repository lists key/)
+        expect(PluginManager.getPlugin(PLUGIN_ID)).to.not.be.ok
+
+        const result = await PluginRepositoryManager.installPlugin({ repositoryId: repository.id, pluginId: PLUGIN_ID, version: '1.0.0' })
+        expect(result.plugin.signature.status).to.equal('valid')
+        expect((await Database.pluginModel.findByPk(PLUGIN_ID)).signingKey).to.equal(key.publicKey)
       })
 
       it('should install a chosen older version', async () => {

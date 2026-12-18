@@ -3,9 +3,11 @@ const crypto = require('crypto')
 
 const fs = require('../libs/fsExtra')
 const Logger = require('../Logger')
+const Database = require('../Database')
 const PluginManager = require('./PluginManager')
 const PluginRepositoryManager = require('./PluginRepositoryManager')
-const { hashFile } = require('../utils/pluginFiles')
+const { hashFile, hashPluginFolderWithContent } = require('../utils/pluginFiles')
+const { verifyPluginSignature } = require('../utils/pluginSignature')
 const { validatePermissions } = require('../utils/pluginManifest')
 
 /** A staged plugin that is not installed is removed after this long */
@@ -25,6 +27,8 @@ const STAGED_NOT_FOUND = 'This plugin was not found. Upload it or enter its link
  * @property {import('../utils/pluginManifest').PluginManifest} manifest
  * @property {{ type: 'url', url: string }|{ type: 'file', filename: string }} origin
  * @property {string} sha256 of the zip
+ * @property {import('../utils/pluginSignature').PluginSignature} signature
+ * @property {string|null} signatureRefusal why the signing rules would refuse it, when it was staged
  * @property {number} createdAt
  * @property {NodeJS.Timeout} expireTimer
  */
@@ -150,8 +154,14 @@ class PluginInstallManager {
       const installed = PluginManager.getPlugin(manifest.id)
       if (installed?.isDev) throw new Error(`A plugin with id "${manifest.id}" is in the development plugins folder`)
 
+      // Shown before installing. The signature is checked again when the plugin is installed.
+      const hashes = await hashPluginFolderWithContent(pluginRoot)
+      const signature = await verifyPluginSignature(pluginRoot, { id: manifest.id, version: manifest.version, ...hashes })
+      const record = await Database.pluginModel.findByPk(manifest.id)
+      const signatureRefusal = await PluginManager.getSignatureRefusal(signature, { pinnedKey: record?.signingKey || null })
+
       /** @type {StagedPlugin} */
-      const staged = { id: crypto.randomUUID(), extractedPath, pluginRoot, manifest, origin, sha256, createdAt: Date.now(), expireTimer: null }
+      const staged = { id: crypto.randomUUID(), extractedPath, pluginRoot, manifest, origin, sha256, signature, signatureRefusal, createdAt: Date.now(), expireTimer: null }
       staged.expireTimer = setTimeout(() => this.discard(staged.id), this.maxAgeMs)
       staged.expireTimer.unref?.()
       this.staged.set(staged.id, staged)
@@ -188,6 +198,9 @@ class PluginInstallManager {
       origin: staged.origin,
       isInsecure: staged.origin.type === 'url' && staged.origin.url.startsWith('http:'),
       sha256: staged.sha256,
+      signature: staged.signature,
+      // Why the plugin cannot be installed because of its signature, e.g. the installed version was signed and this one is not
+      signatureRefusal: staged.signatureRefusal,
       installed: installed?.manifest ? { name: installed.manifest.name, version: installed.manifest.version, source: installed.instance?.source || null } : null,
       expiresAt: staged.createdAt + this.maxAgeMs
     }
