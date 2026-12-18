@@ -4,6 +4,7 @@ const fs = require('../libs/fsExtra')
 const Logger = require('../Logger')
 const Database = require('../Database')
 const fileUtils = require('../utils/fileUtils')
+const PluginManager = require('../managers/PluginManager')
 
 /**
  * @typedef RequestUserObject
@@ -174,6 +175,22 @@ class BackupController {
       }
     }
 
+    next()
+  }
+
+  /**
+   * While plugins are on, only the root user can restore or upload backups, or change where they are kept.
+   * A backup is a database file anyone can edit, and restoring one replaces every user, root included.
+   *
+   * @param {RequestWithUser} req
+   * @param {Response} res
+   * @param {NextFunction} next
+   */
+  rootWhenPluginsEnabled(req, res, next) {
+    if (PluginManager.enabled && !req.user.isRoot) {
+      Logger.warn(`[BackupController] User "${req.user.username}" cannot restore or upload backups while plugins are on`)
+      return res.status(403).send('Only the root user can restore or upload backups while plugins are on')
+    }
     next()
   }
 }
