@@ -5,6 +5,7 @@ const PluginRepositoryManager = require('../managers/PluginRepositoryManager')
 const PluginSigningManager = require('../managers/PluginSigningManager')
 const PluginInstallManager = require('../managers/PluginInstallManager')
 const fs = require('../libs/fsExtra')
+const { FRAME_HEADERS } = require('../utils/pluginFrames')
 
 /**
  * @typedef RequestUserObject
@@ -725,6 +726,26 @@ class PluginController {
   async discardStaged(req, res) {
     const removed = await PluginInstallManager.discard(req.params.stagedId)
     res.sendStatus(removed ? 200 : 404)
+  }
+
+  /**
+   * GET: /plugin-frames/:pluginId/:token/*
+   * A file of a plugin's HTML page, loaded by the sandboxed frame the web app shows the page in.
+   * Not under /api: the frame has no credentials, so the signed token in the URL names the user and the page.
+   * Every file is sent with a "sandbox" Content-Security-Policy, see server/utils/pluginFrames.js.
+   *
+   * @param {Request} req
+   * @param {Response} res
+   */
+  async serveFrameFile(req, res) {
+    if (!PluginManager.enabled) return res.sendStatus(404)
+    const file = await PluginManager.getFrameFile(req.params.pluginId, req.params.token, req.params[0])
+    if (!file) return res.sendStatus(404)
+    res.set({ ...FRAME_HEADERS, 'Content-Type': file.contentType })
+    // The path is checked: it is in the plugin's "ui" folder. Its parent folders may have names starting with "."
+    res.sendFile(file.path, { dotfiles: 'allow' }, (error) => {
+      if (error && !res.headersSent) res.sendStatus(404)
+    })
   }
 
   /**

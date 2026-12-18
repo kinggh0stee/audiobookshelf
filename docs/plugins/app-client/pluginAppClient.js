@@ -40,6 +40,7 @@ const KNOWN_FORMAT_VERSION = 1
  * @property {string} name
  * @property {string} label translated
  * @property {string|null} icon a Material Symbols name
+ * @property {'blocks'|'html'} type "html" pages are the plugin's own HTML in a sandboxed frame: most apps open them in the web client
  */
 
 const TEXT_FIELD_TYPES = ['text', 'textarea', 'password']
@@ -243,7 +244,7 @@ function createPluginAppClient({ request, supported }) {
       const result = []
       for (const plugin of state.plugins) {
         for (const page of plugin.pages || []) {
-          result.push({ pluginId: plugin.id, pluginName: plugin.name, name: page.name, label: translate(plugin, page.labelKey, page.label), icon: page.icon || null })
+          result.push({ pluginId: plugin.id, pluginName: plugin.name, name: page.name, label: translate(plugin, page.labelKey, page.label), icon: page.icon || null, type: page.type === 'html' ? 'html' : 'blocks' })
         }
       }
       return result

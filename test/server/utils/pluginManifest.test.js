@@ -36,7 +36,7 @@ describe('pluginManifest', () => {
         metadataProviders: [],
         pages: [],
         // Plugins written for API version 0 always have full access
-        permissions: { network: [], events: [], libraryItems: false, users: false, fullAccess: true }
+        permissions: { network: [], events: [], libraryItems: false, users: false, fullAccess: true, htmlPages: false }
       })
     })
 
@@ -554,7 +554,7 @@ describe('pluginManifest', () => {
   })
 
   describe('permissions', () => {
-    const none = { network: [], events: [], libraryItems: false, users: false, fullAccess: false }
+    const none = { network: [], events: [], libraryItems: false, users: false, fullAccess: false, htmlPages: false }
     const v1 = (overrides = {}) => baseManifest({ apiVersion: 1, ...overrides })
 
     it('should give plugins for API version 0 full access, without "permissions"', () => {
@@ -593,7 +593,7 @@ describe('pluginManifest', () => {
     it('should reject unknown permissions and values that are not valid', () => {
       const { errors } = validatePluginManifest(v1({ permissions: { files: true, users: 'yes', events: ['no.such.event'], network: 'example.com' } }))
       expect(errors).to.have.length(4)
-      expect(errors[0]).to.equal('"permissions" has unknown permissions: files. Known permissions: network, events, libraryItems, users, fullAccess')
+      expect(errors[0]).to.equal('"permissions" has unknown permissions: files. Known permissions: network, events, libraryItems, users, fullAccess, htmlPages')
       expect(errors[1]).to.equal('"permissions.users" must be true or false')
       expect(errors[2]).to.match(/^"permissions\.events" must be an array of server events: libraryItem\.added, /)
       expect(errors[3]).to.equal('"permissions.network" must be an array')
@@ -609,7 +609,7 @@ describe('pluginManifest', () => {
     })
 
     it('should find the permissions that were not approved', () => {
-      const wanted = { network: ['api.example.com', { configField: 'url' }], events: ['user.login'], libraryItems: true, users: false, fullAccess: false }
+      const wanted = { network: ['api.example.com', { configField: 'url' }], events: ['user.login'], libraryItems: true, users: false, fullAccess: false, htmlPages: false }
       expect(getUnapprovedPermissions(wanted, null)).to.deep.equal(wanted)
       expect(getUnapprovedPermissions(none, null)).to.be.null
       expect(getUnapprovedPermissions(wanted, wanted)).to.be.null
@@ -621,9 +621,9 @@ describe('pluginManifest', () => {
     })
 
     it('should merge and describe permissions', () => {
-      const a = { network: ['a.example.com', { configField: 'url' }], events: ['user.login'], libraryItems: true, users: false, fullAccess: false }
-      const b = { network: [{ configField: 'url' }, '*'], events: ['user.login', 'libraryItem.added'], libraryItems: false, users: true, fullAccess: false }
-      expect(mergePermissions(a, b)).to.deep.equal({ network: ['a.example.com', { configField: 'url' }, '*'], events: ['user.login', 'libraryItem.added'], libraryItems: true, users: true, fullAccess: false })
+      const a = { network: ['a.example.com', { configField: 'url' }], events: ['user.login'], libraryItems: true, users: false, fullAccess: false, htmlPages: false }
+      const b = { network: [{ configField: 'url' }, '*'], events: ['user.login', 'libraryItem.added'], libraryItems: false, users: true, fullAccess: false, htmlPages: false }
+      expect(mergePermissions(a, b)).to.deep.equal({ network: ['a.example.com', { configField: 'url' }, '*'], events: ['user.login', 'libraryItem.added'], libraryItems: true, users: true, fullAccess: false, htmlPages: false })
       expect(mergePermissions(null, b)).to.equal(b)
       expect(mergePermissions(a, null)).to.equal(a)
 
@@ -654,8 +654,8 @@ describe('pluginManifest', () => {
       )
       expect(errors).to.deep.equal([])
       expect(manifest.pages).to.deep.equal([
-        { name: 'reports', label: 'Reports', labelKey: 'LabelReports', icon: 'bar_chart', access: 'admin' },
-        { name: 'mine', label: 'Mine', icon: null, access: 'user' }
+        { name: 'reports', label: 'Reports', labelKey: 'LabelReports', icon: 'bar_chart', access: 'admin', html: null },
+        { name: 'mine', label: 'Mine', icon: null, access: 'user', html: null }
       ])
     })
 

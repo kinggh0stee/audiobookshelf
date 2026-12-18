@@ -123,7 +123,7 @@ describe('PluginRepositoryManager', () => {
       const [latest, older] = index.plugins[0].releases
       expect(latest.version).to.equal('1.0.0')
       expect(latest.downloadUrl).to.equal('https://example.com/abs/releases/example-plugin-1.0.0.zip')
-      expect(latest.permissions).to.deep.equal({ network: [{ configField: 'webhookUrl' }], events: ['mediaProgress.finished'], libraryItems: true, users: true, fullAccess: false })
+      expect(latest.permissions).to.deep.equal({ network: [{ configField: 'webhookUrl' }], events: ['mediaProgress.finished'], libraryItems: true, users: true, fullAccess: false, htmlPages: false })
       expect(index.plugins[0].publicKey).to.be.a('string')
       expect(older.apiVersion).to.equal(0)
       // Plugins for API version 0 run inside the server
@@ -166,7 +166,7 @@ describe('PluginRepositoryManager', () => {
         changelog: null,
         releasedAt: null,
         // Plugins written for API version 0 always have full access
-        permissions: { network: [], events: [], libraryItems: false, users: false, fullAccess: true }
+        permissions: { network: [], events: [], libraryItems: false, users: false, fullAccess: true, htmlPages: false }
       })
       expect(plugin.releases[0].downloadUrl).to.equal('https://cdn.example.com/p.zip')
       // null when the index does not list the permissions of an API version 1 release
@@ -395,7 +395,7 @@ describe('PluginRepositoryManager', () => {
 
       it('should approve the permissions shown in the catalog and leave a plugin that needs more waiting for approval', async () => {
         const permissions = { network: ['api.example.com'], events: ['user.login'] }
-        const normalized = { network: ['api.example.com'], events: ['user.login'], libraryItems: false, users: false, fullAccess: false }
+        const normalized = { network: ['api.example.com'], events: ['user.login'], libraryItems: false, users: false, fullAccess: false, htmlPages: false }
         const release1 = await serveRelease('/p-1.0.0.zip', releaseFiles({ permissions }), { permissions })
         // The index says version 2 needs the same permissions, but its manifest also asks for users
         const release2 = await serveRelease('/p-2.0.0.zip', releaseFiles({ version: '2.0.0', permissions: { ...permissions, users: true } }), { permissions })
@@ -437,7 +437,7 @@ describe('PluginRepositoryManager', () => {
         const release2 = await serveRelease('/p-2.0.0.zip', releaseFiles({ version: '2.0.0', permissions }))
         const repository = await PluginRepositoryManager.addRepository(serveIndex('/index.json', [{ id: PLUGIN_ID, name: 'Repo plugin', releases: [release2, release1] }]))
         const [catalogPlugin] = (await PluginRepositoryManager.getCatalog()).plugins
-        expect(catalogPlugin.releases.map((r) => r.permissions)).to.deep.equal([null, { network: ['api.example.com'], events: [], libraryItems: false, users: false, fullAccess: false }])
+        expect(catalogPlugin.releases.map((r) => r.permissions)).to.deep.equal([null, { network: ['api.example.com'], events: [], libraryItems: false, users: false, fullAccess: false, htmlPages: false }])
 
         await PluginRepositoryManager.installPlugin({ repositoryId: repository.id, pluginId: PLUGIN_ID, version: '1.0.0', permissions })
         const result = await PluginRepositoryManager.installPlugin({ repositoryId: repository.id, pluginId: PLUGIN_ID, version: '2.0.0' })

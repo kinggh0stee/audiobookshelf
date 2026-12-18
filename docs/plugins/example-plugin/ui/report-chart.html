@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Issue report chart</title>
+    <!-- Files the server adds to every plugin page: the bridge to the web app and its styles -->
+    <link rel="stylesheet" href="_abs/style.css" />
+    <script src="_abs/frame.js"></script>
+    <style>
+      .bars {
+        display: grid;
+        grid-template-columns: max-content 1fr max-content;
+        gap: 0.5rem 0.75rem;
+        align-items: center;
+        margin: 1rem 0;
+        padding-right: 0.25rem;
+      }
+      .bar {
+        height: 1rem;
+        border-radius: 3px;
+        background: var(--abs-accent);
+        min-width: 2px;
+      }
+      .actions {
+        display: flex;
+        gap: 0.5rem;
+        justify-content: flex-end;
+      }
+    </style>
+  </head>
+  <body>
+    <p class="abs-muted" id="summary">Loading reports…</p>
+    <div class="bars" id="bars" aria-label="Reports per issue"></div>
+    <h2>Items with reports</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Item</th>
+          <th>Reports</th>
+          <th>Latest</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody id="items"></tbody>
+    </table>
+    <script src="report-chart.js"></script>
+  </body>
+</html>
