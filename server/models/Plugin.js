@@ -56,6 +56,8 @@ class Plugin extends Model {
     this.source
     /** @type {Object<string, PluginJobState>|null} keyed by job name */
     this.jobState
+    /** @type {string|null} public key that signed the installed version, see utils/pluginSignature. Updates must be signed with it. */
+    this.signingKey
     /** @type {Date} */
     this.createdAt
     /** @type {Date} */
@@ -106,7 +108,8 @@ class Plugin extends Model {
         },
         approvedHash: DataTypes.STRING,
         source: DataTypes.JSON,
-        jobState: DataTypes.JSON
+        jobState: DataTypes.JSON,
+        signingKey: DataTypes.STRING
       },
       {
         sequelize,

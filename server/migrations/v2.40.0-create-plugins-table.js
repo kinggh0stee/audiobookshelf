@@ -32,6 +32,7 @@ function getPluginColumns(DataTypes) {
     approvedHash: DataTypes.STRING,
     source: DataTypes.JSON,
     jobState: DataTypes.JSON,
+    signingKey: DataTypes.STRING,
     createdAt: {
       type: DataTypes.DATE,
       allowNull: false
