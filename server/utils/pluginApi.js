@@ -74,7 +74,6 @@ function checkStorageKey(key) {
  * @param {Map<string, Promise<void>>} queues
  * @param {string} key
  * @param {() => Promise<void>} fn
- * @returns {Promise<void>}
  */
 function enqueue(queues, key, fn) {
   const result = (queues.get(key) || Promise.resolve()).then(fn)

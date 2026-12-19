@@ -19,6 +19,9 @@ const { FRAME_HEADERS } = require('../utils/pluginFrames')
  * @typedef {RequestWithUser & RequestPluginObject} RequestWithPlugin
  */
 
+/** Headers with the caller's credentials, which plugin routes do not get */
+const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'x-refresh-token', 'proxy-authorization'])
+
 /**
  * Send a PluginError as its HTTP status, anything else as a 500
  *
@@ -26,9 +29,6 @@ const { FRAME_HEADERS } = require('../utils/pluginFrames')
  * @param {Error & { status?: number }} error
  * @param {string} action for the log
  */
-/** Headers with the caller's credentials, which plugin routes do not get */
-const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'x-refresh-token', 'proxy-authorization'])
-
 function sendError(res, error, action) {
   if (error instanceof PluginManager.PluginError) {
     return res.status(error.status).send(error.message)

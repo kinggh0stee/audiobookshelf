@@ -1,0 +1,263 @@
+const Path = require('path')
+const fs = require('../../libs/fsExtra')
+const Logger = require('../../Logger')
+const Database = require('../../Database')
+const { getUnapprovedPermissions, mergePermissions, describePermissions } = require('../../utils/pluginManifest')
+const { hashPluginFolderWithContent } = require('../../utils/pluginFiles')
+const { verifyPluginSignature, getSignatureRefusal } = require('../../utils/pluginSignature')
+const PluginSigningManager = require('../PluginSigningManager')
+const { PluginError } = require('../../utils/pluginError')
+const { PluginDevWatcher } = require('../../utils/pluginDevWatcher')
+const { describeSource, INSTALL_TEMP_PREFIX, BACKUP_TEMP_PREFIX, DOWNLOAD_TEMP_PREFIX } = require('./shared')
+
+/**
+ * @typedef {import('../PluginManager').PluginEntry} PluginEntry
+ */
+
+/** Installing plugins, checking signatures and reloading development plugins. The methods are added to PluginManager. */
+class PluginManagerInstall {
+  /**
+   * Watch the development plugins folder and reload plugins whose files change
+   *
+   * @param {number} delayMs
+   */
+  async startDevWatcher(delayMs) {
+    const watcher = new PluginDevWatcher(this.devPluginsPath, (dirnames) => this.reloadDevPlugins(dirnames).catch((error) => Logger.error('[PluginManager] Failed to reload development plugins', error)), {
+      debounceMs: delayMs,
+      onError: (message) => Logger.warn(`[PluginManager] ${message}`)
+    })
+    this.devWatcher = watcher
+    try {
+      await watcher.start()
+      Logger.info(`[PluginManager] Watching "${this.devPluginsPath}": development plugins reload when their files change`)
+    } catch (error) {
+      Logger.warn(`[PluginManager] Failed to watch the development plugins folder "${this.devPluginsPath}": ${error.message}`)
+      this.stopDevWatcher()
+    }
+  }
+
+  stopDevWatcher() {
+    this.devWatcher?.close()
+    this.devWatcher = null
+  }
+
+  /**
+   * Reload development plugins whose files changed, start plugins in new folders and remove plugins whose folders were removed
+   *
+   * @param {string[]} dirnames names of folders in the development plugins folder
+   */
+  reloadDevPlugins(dirnames) {
+    return this.runExclusive(async () => {
+      if (!this.enabled || !this.devPluginsPath) return
+      let changed = false
+      for (const dirname of dirnames) {
+        const existing = this.plugins.find((p) => p.isDev && p.dirname === dirname) || null
+        const stat = await fs.stat(Path.join(this.devPluginsPath, dirname)).catch(() => null)
+        if (existing) await this.stop(existing)
+
+        if (!stat?.isDirectory()) {
+          if (!existing) continue
+          this.plugins = this.plugins.filter((p) => p !== existing)
+          this.logPlugin(existing, 'info', `Removed development plugin "${existing.manifest?.name || dirname}": its folder is gone`)
+          changed = true
+          continue
+        }
+
+        let plugin = null
+        if (existing) {
+          plugin = await this.rediscover(existing)
+        } else {
+          plugin = await this.discover({ basePath: this.devPluginsPath, dirname, isDev: true })
+          this.plugins.push(plugin)
+        }
+        if (this.canStart(plugin)) await this.start(plugin)
+        const name = plugin.manifest?.name || dirname
+        if (plugin.status === 'running') this.logPlugin(plugin, 'info', `${existing ? 'Reloaded' : 'Started new'} development plugin "${name}" after its files changed`)
+        else if (plugin.status === 'failed') this.logPlugin(plugin, 'warn', `Development plugin "${name}" failed after its files changed: ${plugin.error}`)
+        changed = true
+      }
+      if (changed) this.notifyPluginsChanged()
+    })
+  }
+
+  /**
+   * Refuse plugin files whose signature the signing rules do not accept, see utils/pluginSignature.getSignatureRefusal
+   *
+   * @param {import('../../utils/pluginSignature').PluginSignature|null} signature
+   * @param {Object} [options]
+   * @param {string|null} [options.pinnedKey] key that signed the installed version
+   * @param {string|null} [options.expectedKey] key the repository index lists
+   * @throws {PluginError}
+   */
+  async checkSignature(signature, { pinnedKey = null, expectedKey = null } = {}) {
+    const refusal = await this.getSignatureRefusal(signature, { pinnedKey, expectedKey })
+    if (refusal) throw new PluginError(400, refusal)
+  }
+
+  /**
+   * @param {import('../../utils/pluginSignature').PluginSignature|null} signature
+   * @param {Object} [options] see checkSignature
+   * @param {string|null} [options.pinnedKey]
+   * @param {string|null} [options.expectedKey]
+   * @returns {Promise<string|null>} why the signing rules refuse the files, or null
+   */
+  async getSignatureRefusal(signature, { pinnedKey = null, expectedKey = null } = {}) {
+    const { requireSignatures, trustedKeys } = await PluginSigningManager.getSettings()
+    return getSignatureRefusal(signature || { status: 'unsigned', publicKey: null, keyId: null, error: null }, { pinnedKey, expectedKey, requireSignatures, trustedKeys: trustedKeys.map((key) => key.publicKey) })
+  }
+
+  /** @returns {Promise<string>} path of a new empty temporary folder in the plugins folder */
+  async createTempFolder() {
+    const tempPath = Path.join(this.pluginsPath, `${INSTALL_TEMP_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`)
+    await fs.ensureDir(tempPath)
+    return tempPath
+  }
+
+  /** @returns {string} path for a temporary download in the plugins folder */
+  getTempDownloadPath() {
+    return Path.join(this.pluginsPath, `${DOWNLOAD_TEMP_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`)
+  }
+
+  /**
+   * Install or update a plugin from a folder with its files, approve it and start it.
+   * An update that fails to start is rolled back to the previous version.
+   * A plugin that needs permissions the root user has not approved is installed but not approved:
+   * it waits for approval on the Plugins page.
+   *
+   * @param {string} folderPath folder with manifest.json and index.js, in the plugins folder (see createTempFolder). It is moved.
+   * @param {Object} options
+   * @param {import('../../models/Plugin').PluginSource|null} options.source
+   * @param {(existing: PluginEntry|null) => void} [options.checkExisting] throws to refuse replacing the installed plugin
+   * @param {import('../../utils/pluginManifest').PluginPermissions|null} [options.approvedPermissions] permissions the root user saw and approved when installing.
+   * The permissions of the installed version, if it was approved, are approved too.
+   * @param {string|null} [options.expectedKey] signing key the repository index lists for the plugin
+   * @returns {Promise<{ plugin: PluginEntry, message: string|null, needsApproval: boolean }>}
+   * @throws {PluginError}
+   */
+  installPluginFromFolder(folderPath, { source = null, checkExisting = null, approvedPermissions = null, expectedKey = null } = {}) {
+    return this.runExclusive(async () => {
+      let manifest = null
+      try {
+        manifest = await this.readManifest(folderPath)
+        if (!(await fs.pathExists(Path.join(folderPath, 'index.js')))) throw new Error('index.js not found')
+      } catch (error) {
+        throw new PluginError(400, error.message)
+      }
+      const incompatibility = this.getIncompatibility(manifest)
+      if (incompatibility) throw new PluginError(400, incompatibility)
+
+      const existing = this.plugins.find((p) => p.manifest?.id === manifest.id) || null
+      if (existing?.isDev) {
+        throw new PluginError(400, `A plugin with id "${manifest.id}" is in the development plugins folder`)
+      }
+      if (checkExisting) checkExisting(existing)
+
+      // The signature: a plugin signed when it was installed stays signed with the same key, or a trusted one
+      const previousRecord = await Database.pluginModel.findByPk(manifest.id)
+      let checkedHashes = null
+      let signature = null
+      try {
+        checkedHashes = await hashPluginFolderWithContent(folderPath)
+        signature = await verifyPluginSignature(folderPath, { id: manifest.id, version: manifest.version, ...checkedHashes })
+      } catch (error) {
+        throw new PluginError(400, error.message)
+      }
+      await this.checkSignature(signature, { pinnedKey: previousRecord?.signingKey || null, expectedKey })
+      const signingKey = signature.status === 'valid' ? signature.publicKey : null
+
+      let targetPath = Path.join(this.pluginsPath, manifest.id)
+      if (existing) {
+        targetPath = existing.path
+        if ((await fs.lstat(targetPath)).isSymbolicLink()) {
+          throw new PluginError(400, `The folder of the installed plugin, "${existing.dirname}", is a symlink. Update the plugin where the symlink points to.`)
+        }
+      } else if (await fs.pathExists(targetPath)) {
+        throw new PluginError(409, `The plugins folder already has a folder named "${manifest.id}"`)
+      }
+
+      let acceptedPermissions = approvedPermissions
+      if (existing?.manifest && existing.hash && existing.instance?.approvedHash === existing.hash) {
+        acceptedPermissions = mergePermissions(acceptedPermissions, existing.manifest.permissions)
+      }
+
+      const previousValues = previousRecord ? { isEnabled: previousRecord.isEnabled, approvedHash: previousRecord.approvedHash, source: previousRecord.source, name: previousRecord.name, version: previousRecord.version, signingKey: previousRecord.signingKey } : null
+      const wasRunning = existing?.status === 'running'
+
+      let backupPath = null
+      if (existing) {
+        await this.stop(existing)
+        this.plugins = this.plugins.filter((p) => p !== existing)
+        backupPath = Path.join(this.pluginsPath, `${BACKUP_TEMP_PREFIX}${existing.dirname}-${Date.now()}`)
+        await fs.move(existing.path, backupPath)
+      }
+
+      const restorePrevious = async () => {
+        await fs.remove(targetPath)
+        if (backupPath) await fs.move(backupPath, targetPath)
+        const record = await Database.pluginModel.findByPk(manifest.id)
+        if (record && previousValues) {
+          record.set(previousValues)
+          await record.save()
+        } else if (record) {
+          await record.destroy()
+        }
+        if (existing) {
+          const restored = await this.discover({ basePath: Path.dirname(targetPath), dirname: Path.basename(targetPath), isDev: false })
+          this.plugins.push(restored)
+          if (wasRunning && this.canStart(restored)) await this.start(restored)
+        }
+      }
+
+      try {
+        await fs.move(folderPath, targetPath)
+      } catch (error) {
+        this.logPlugin(manifest, 'error', `Failed to move plugin "${manifest.name}" into the plugins folder`, error)
+        await restorePrevious()
+        throw new PluginError(500, `Failed to move the plugin into the plugins folder: ${error.message}`)
+      }
+
+      const plugin = await this.discover({ basePath: Path.dirname(targetPath), dirname: Path.basename(targetPath), isDev: false })
+      if (plugin.status !== 'failed' && plugin.contentHash !== checkedHashes.contentHash) {
+        // The files are not the ones whose signature was checked
+        await restorePrevious()
+        throw new PluginError(409, 'The plugin files changed while the plugin was installed. Try again.')
+      }
+      const unapprovedPermissions = plugin.status !== 'failed' ? getUnapprovedPermissions(plugin.manifest.permissions, acceptedPermissions) : null
+      if (unapprovedPermissions) {
+        // Installed, but not approved: the root user approves its permissions on the Plugins page
+        await this.saveRecord(plugin, { isEnabled: true, source, signingKey })
+        plugin.status = this.getStoppedStatus(plugin)
+        this.logPlugin(manifest, 'info', `Plugin "${manifest.name}" v${manifest.version} needs permissions that were not approved: ${describePermissions(unapprovedPermissions)}`)
+      } else if (plugin.status !== 'failed') {
+        await this.saveRecord(plugin, { isEnabled: true, approvedHash: plugin.hash, source, signingKey })
+        plugin.status = 'disabled'
+        await this.start(plugin)
+      }
+
+      if (plugin.status !== 'running' && existing && !unapprovedPermissions) {
+        const error = plugin.error
+        await this.cleanUp(plugin)
+        await restorePrevious()
+        this.notifyPluginsChanged()
+        throw new PluginError(400, `Version ${manifest.version} of "${manifest.name}" failed to start, so the installed version was put back. ${error}`)
+      }
+
+      this.plugins.push(plugin)
+      if (backupPath) {
+        await fs.remove(backupPath).catch((error) => Logger.error(`[PluginManager] Failed to remove "${backupPath}"`, error))
+      }
+      this.logPlugin(manifest, 'info', `${existing ? 'Updated' : 'Installed'} plugin "${manifest.name}" v${manifest.version}${describeSource(source)}`)
+      this.notifyPluginsChanged()
+
+      let message = null
+      if (unapprovedPermissions) {
+        message = `"${manifest.name}" v${manifest.version} was installed, but it needs permissions that were not approved: ${describePermissions(unapprovedPermissions)}. Check them and approve the plugin to start it.`
+      } else if (plugin.status !== 'running') {
+        message = `The plugin was installed but failed to start: ${plugin.error}`
+      }
+      return { plugin, message, needsApproval: !!unapprovedPermissions }
+    })
+  }
+}
+
+module.exports = PluginManagerInstall

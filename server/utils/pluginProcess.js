@@ -44,9 +44,7 @@ class PluginHookError extends Error {
  * Emits "exit" with { code, signal, expected } when the process exits.
  */
 class PluginProcess extends EventEmitter {
-  /**
-   * @param {PluginProcessOptions} options
-   */
+  /** @param {PluginProcessOptions} options */
   constructor(options) {
     super()
     this.options = options

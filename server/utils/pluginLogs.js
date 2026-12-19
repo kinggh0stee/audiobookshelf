@@ -25,9 +25,7 @@ function formatLogArgs(args) {
   return args.map((arg) => (typeof arg === 'string' ? arg : util.inspect(arg))).join(' ')
 }
 
-/**
- * The recent log lines of each plugin, kept in memory for plugin authors and admins
- */
+/** The recent log lines of each plugin, kept in memory for plugin authors and admins */
 class PluginLogs {
   /**
    * @param {Object} [options]
@@ -87,9 +85,7 @@ class PluginLogs {
     return (this.entriesByPlugin.get(pluginId) || []).filter((entry) => entry.id > after)
   }
 
-  /**
-   * @param {string} pluginId
-   */
+  /** @param {string} pluginId */
   clear(pluginId) {
     this.entriesByPlugin.delete(pluginId)
   }

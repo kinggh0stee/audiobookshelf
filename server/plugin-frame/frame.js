@@ -1,3 +1,4 @@
+/* global window, document, ResizeObserver -- runs in the browser, in plugin pages */
 /*
  * The Audiobookshelf plugin frame script. A plugin's HTML page loads it with <script src="_abs/frame.js"></script>.
  *

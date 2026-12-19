@@ -125,6 +125,13 @@ describe('Plugin HTML pages', () => {
       expect(await resolveSdkFile(appRoot, '_abs/../package.json')).to.be.null
       expect(await resolveSdkFile(appRoot, '_abs/other.js')).to.be.null
     })
+
+    it('should keep the frame files in the server folder, and in the single-file build', async () => {
+      const appRoot = process.cwd()
+      expect((await resolveSdkFile(appRoot, '_abs/frame.js')).path).to.equal(Path.join(appRoot, 'server', 'plugin-frame', 'frame.js'))
+      const packageJson = JSON.parse(await fs.readFile(Path.join(appRoot, 'package.json'), 'utf8'))
+      expect(packageJson.pkg.assets).to.include('server/plugin-frame/*')
+    })
   })
 
   describe('serving pages', () => {

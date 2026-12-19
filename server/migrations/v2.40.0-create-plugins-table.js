@@ -11,9 +11,7 @@ const migrationVersion = '2.40.0'
 const migrationName = `${migrationVersion}-create-plugins-table`
 const loggerPrefix = `[${migrationVersion} migration]`
 
-/**
- * @param {typeof import('sequelize').DataTypes} DataTypes
- */
+/** @param {typeof import('sequelize').DataTypes} DataTypes */
 function getPluginColumns(DataTypes) {
   return {
     id: {
@@ -44,9 +42,7 @@ function getPluginColumns(DataTypes) {
   }
 }
 
-/**
- * @param {typeof import('sequelize').DataTypes} DataTypes
- */
+/** @param {typeof import('sequelize').DataTypes} DataTypes */
 function getPluginUserDataColumns(DataTypes) {
   return {
     id: {
