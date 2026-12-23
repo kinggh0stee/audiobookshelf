@@ -1285,7 +1285,15 @@ module.exports.onConfigSave = async (context, config) => {
         folder = await writeInstallFolder(exampleManifest())
         error = await PluginManager.installPluginFromFolder(folder, { source }).catch((e) => e)
         expect(error.message).to.match(/must be signed/)
+
+        // Signed, but with a key nobody trusts: anyone can make one
         await signFolder(folder, keyA.privateKey)
+        error = await PluginManager.installPluginFromFolder(folder, { source, approvedPermissions: FULL_ACCESS, expectedKey: keyA.publicKey }).catch((e) => e)
+        expect(error.status).to.equal(400)
+        expect(error.message).to.match(/which is not trusted/)
+        expect(await Database.pluginModel.findByPk(PLUGIN_ID)).to.be.null
+
+        await PluginSigningManager.addTrustedKey({ publicKey: keyA.publicKey, name: 'Author' })
         const { plugin } = await PluginManager.installPluginFromFolder(folder, { source, approvedPermissions: FULL_ACCESS })
         expect(plugin.status).to.equal('running')
       })
