@@ -15,7 +15,7 @@ const PluginManager = require('../../server/managers/PluginManager')
 const PluginController = require('../../server/controllers/PluginController')
 const { hashPluginFolder } = require('../../server/utils/pluginFiles')
 const { validatePluginManifest, getUnapprovedPermissions, describePermissions } = require('../../server/utils/pluginManifest')
-const { createFrameToken, verifyFrameToken, resolveUiFile, resolveSdkFile, getWebAppSecurityPolicy, FRAME_TOKEN_TTL_SECONDS, FRAME_CONTENT_SECURITY_POLICY } = require('../../server/utils/pluginFrames')
+const { createFrameToken, verifyFrameToken, resolveUiFile, resolveSdkFile, getFrameHeaders, getWebAppSecurityPolicy, FRAME_TOKEN_TTL_SECONDS, FRAME_CONTENT_SECURITY_POLICY } = require('../../server/utils/pluginFrames')
 
 const PLUGIN_ID = '7a1c3e52-9b0d-4f6e-8c21-3d5f7a9b1c2e'
 const SECRET = 'test-token-secret'
@@ -73,6 +73,17 @@ describe('Plugin HTML pages', () => {
     it('should not change anything while plugins are off', () => {
       expect(getWebAppSecurityPolicy({ allowIframe: false, pluginsEnabled: false })).to.equal("frame-ancestors 'self'")
       expect(getWebAppSecurityPolicy({ allowIframe: true, pluginsEnabled: false })).to.be.null
+    })
+  })
+
+  describe('headers of frame files', () => {
+    it('should only let other sites around the frame when they can show the web app in a frame', () => {
+      const policy = (allowIframe) => getFrameHeaders({ allowIframe })['Content-Security-Policy'].split('; ')
+      expect(policy(false)).to.include("frame-ancestors 'self'")
+      // Everything else stays, like the sandbox
+      expect(policy(true)).to.deep.equal(policy(false).filter((directive) => !directive.startsWith('frame-ancestors')))
+      expect(policy(true)[0]).to.equal('sandbox allow-scripts allow-forms')
+      expect(getFrameHeaders({ allowIframe: true })['X-Content-Type-Options']).to.equal('nosniff')
     })
   })
 

@@ -227,18 +227,20 @@ Plugins for plugin API version 1 run in their own Node.js process, one for each 
 }
 ```
 
-| Permission     | Lets the plugin                                                                                                                      |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `network`      | Connect to these hosts, see [Network](#network)                                                                                      |
-| `events`       | Handle these [server events](#server-events)                                                                                         |
-| `libraryItems` | Read any library item with `context.libraryItems.get`                                                                                |
-| `users`        | Look up any user with `context.users.get`                                                                                            |
-| `fullAccess`   | Run inside the server process, with `context.internals` and full access to the database, the file system and the network. See below. |
-| `htmlPages`    | Show [HTML pages](#html-pages) with its own HTML and scripts, in a sandboxed frame                                                   |
+| Permission     | Lets the plugin                                                                                                                                                                   |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `network`      | Connect to these hosts, see [Network](#network)                                                                                                                                   |
+| `events`       | Handle these [server events](#server-events)                                                                                                                                      |
+| `libraryItems` | Read any library item with `context.libraryItems.get`                                                                                                                             |
+| `users`        | Look up any user with `context.users.get`. Without it, a plugin still gets the id, username and account type of users who saved settings for it, and of the user a hook runs for. |
+| `fullAccess`   | Run inside the server process, with `context.internals` and full access to the database, the file system and the network. See below.                                              |
+| `htmlPages`    | Show [HTML pages](#html-pages) with its own HTML and scripts, in a sandboxed frame                                                                                                |
 
 Without permissions, a plugin can use its own settings and storage, the settings and storage it keeps for each user, and its data folder. Hooks also get the user who ran an action, opened a page or sent a request, and what an extension was used on, whatever the permissions.
 
 A plugin that needs something the plugin API does not offer, such as `context.internals`, asks for `"fullAccess": true` and runs inside the server, as plugins for API version 0 always do. Full access includes every other permission. Plugins that run inside the server can stop the server, for example with an unhandled promise rejection or a loop that never ends, and see everything the server can.
+
+Some things a plugin returns make the server or a browser connect somewhere, whatever its `network` permission says: the server downloads the `cover` of a match from a [metadata provider](#metadata-providers) and browsers show it, and panels and pages can have links that a user can click. A plugin could put data it has in such an address. So the `network` permission limits what a plugin can do on its own, but it does not prove that nothing leaves the server.
 
 When a plugin asks for something it has no permission for, the call throws an error that names the permission, so plugin authors find out while testing.
 
@@ -664,6 +666,8 @@ Every text in the manifest can have a translation key next to it: `labelKey` for
 }
 ```
 
+Everyone who can use some part of the plugin gets all its translations for their language, also the ones for admin settings and pages. Do not put anything private in them.
+
 The web client shows the text in the language the user chose. For a language with a region, such as `de-at`, it falls back to the language without region (`de`), then to the text in the manifest. Language codes are those of the web client, in lower case. Keys start with a letter and contain letters, numbers, `.`, `_` and `-`. `localization` can be at most 256 KB of JSON. Metadata provider labels, plugin names, and text that hooks return are not translated.
 
 ### index.js
@@ -880,15 +884,15 @@ await tester.emit('mediaProgress.finished', { userId: 'u1', libraryItemId: 'li1'
 await tester.stop() // runs shutdown
 ```
 
-| Function or property                                 | Description                                                                                                           |
-| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `run(hook, props, ...args)`                          | Runs a hook with a `context` that has `props`, such as `user` or `libraryItem`, and returns what it returned          |
-| `emit(event, payload)`                               | Runs the plugin's handlers for a server event. Returns `{ handlers, errors }`: errors are logged, as the server does. |
-| `saveConfig(values)`, `saveUserConfig(user, values)` | Runs `onConfigSave` or `onUserConfigSave`, then saves the values                                                      |
-| `config`, `storage`, `getUserStorage(id)`            | Copies of the saved settings, the plugin's storage and a user's storage                                               |
-| `logs`                                               | What the plugin logged: `[{ level, message }]`                                                                        |
-| `handlerCount(event)`                                | The number of handlers the plugin added for an event                                                                  |
-| `loadPlugin(folder)`                                 | Reads and checks the manifest and `index.js` without running anything                                                 |
+| Function or property                                 | Description                                                                                                                                   |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run(hook, props, ...args)`                          | Runs a hook with a `context` that has `props`, such as `user` or `libraryItem`, and returns what it returned                                  |
+| `emit(event, payload)`                               | Runs the plugin's handlers for a server event. Returns `{ handlers, errors }`: errors are logged, as the server does.                         |
+| `saveConfig(values)`, `saveUserConfig(user, values)` | Runs `onConfigSave` or `onUserConfigSave`, then saves the values                                                                              |
+| `config`, `storage`, `getUserStorage(id)`            | Copies of the saved settings, the plugin's storage and a user's storage                                                                       |
+| `logs`                                               | What the plugin logged: `[{ level, message }]`                                                                                                |
+| `handlerCount(event)`                                | The number of handlers the plugin added for an event                                                                                          |
+| `loadPlugin(folder)`                                 | Reads and checks the manifest, and loads `index.js`: its top-level code runs, but no hooks. Do not use it to check a plugin you do not trust. |
 
 Like the server, the kit copies values as JSON between the test and the plugin, checks the plugin's [permissions](#isolation-and-permissions), applies the storage limits, and aborts `context.signal` when a hook takes longer than `timeoutMs` (30 seconds). It does not check form values, what `onPage`, `onPanel`, `onRequest` and `onMetadataSearch` return, or network access: the server does, and logs what it rejects in the [plugin's log](#plugin-logs).
 
@@ -956,10 +960,10 @@ Plugins can add actions, panels, pages and settings that apps show. The web clie
 - Every plugin page can be opened in the web client at `/plugins/{pluginId}/{pageName}`, below the server's address and base path. An app can open it there instead of showing it itself.
 - Run actions with `POST /api/plugins/:id/action` and load panels and pages with the routes above. The server checks access, so an app does not need to.
 
-The [app guide](apps.md) explains each step, with examples. [`app-client/pluginAppClient.js`](app-client/pluginAppClient.js) is a reference client with no dependencies that apps can copy, and the guide describes a patch that adds plugin actions and panels to the mobile app.
+The [app guide](apps.md) explains each step, with examples. [`app-client/pluginAppClient.js`](app-client/pluginAppClient.js) is a reference client with no dependencies that apps can copy, and the guide describes what the mobile app would show with it.
 
 ## Not done yet
 
 - Stronger isolation. The permission model and the network limits catch mistakes, but they do not stop a plugin written to get around them, and they are missing in `pkg` builds. Running plugins in containers, or with operating system sandboxes, would.
-- Plugin pages and user settings in the mobile apps. The [mobile app patch](apps.md#mobile-app-patch) shows actions and panels; pages open in the web client.
+- Plugin pages and user settings in the mobile apps. The [mobile app change](apps.md#mobile-app) shows actions and panels; pages open in the web client.
 - Revoking a signing key. An author whose key was stolen cannot mark it as revoked; servers that trust it keep accepting it until the root user removes it.
