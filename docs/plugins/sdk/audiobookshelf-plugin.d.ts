@@ -239,7 +239,7 @@ export interface PluginManifest {
   descriptionKey?: string
   repositoryUrl?: string | null
   documentationUrl?: string | null
-  /** semver range, e.g. ">=2.40.0". The plugin does not start on other server versions. */
+  /** semver range, e.g. ">=2.39.0". The plugin does not start on other server versions. */
   requiredServerVersion?: string | null
   permissions?: Permissions | null
   /** Settings form for admins */

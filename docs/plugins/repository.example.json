@@ -14,7 +14,7 @@
         {
           "version": "1.0.0",
           "apiVersion": 1,
-          "requiredServerVersion": ">=2.38.0",
+          "requiredServerVersion": ">=2.39.0",
           "downloadUrl": "releases/example-plugin-1.0.0.zip",
           "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
           "permissions": {
@@ -28,7 +28,7 @@
         },
         {
           "version": "0.9.0",
-          "requiredServerVersion": ">=2.38.0",
+          "requiredServerVersion": ">=2.39.0",
           "downloadUrl": "https://example.com/downloads/example-plugin-0.9.0.zip",
           "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
           "changelog": "First release"

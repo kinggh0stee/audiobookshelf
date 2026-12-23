@@ -7,11 +7,13 @@ const fs = require('fs/promises')
 const { execFile } = require('child_process')
 const ts = require('typescript')
 const Ajv = require('ajv')
+const semver = require('semver')
 
 const Database = require('../../server/Database')
 const Logger = require('../../server/Logger')
 const ServerEvents = require('../../server/ServerEvents')
 const PluginManager = require('../../server/managers/PluginManager')
+const { version: serverVersion } = require('../../package.json')
 const { EXTENSION_TARGETS, FORM_FIELD_TYPES, ACCOUNT_TYPES, ROUTE_METHODS, ROUTE_ACCESS, PAGE_ACCESS, SUPPORTED_API_VERSIONS, validatePluginManifest } = require('../../server/utils/pluginManifest')
 const { PAGE_BLOCK_TYPES, PAGE_TEXT_STYLES, PAGE_BUTTON_STYLES } = require('../../server/utils/pluginResults')
 
@@ -164,6 +166,24 @@ export const buttonStyles: Record<NonNullable<Abs.PageAction['style']>, true> = 
         expect(schemaErrors(manifest), folder.name).to.deep.equal([])
         expect(validatePluginManifest(manifest).errors, folder.name).to.deep.equal([])
       }
+    })
+
+    it('should give the example plugins and the docs a server version that has plugins and includes this server', async () => {
+      const files = ['README.md', 'repository.example.json']
+      for (const entry of await fs.readdir(DOCS_PATH, { withFileTypes: true })) {
+        if (entry.isDirectory() && !['sdk', 'app-client'].includes(entry.name)) files.push(Path.join(entry.name, 'manifest.json'))
+      }
+      let found = 0
+      for (const file of files) {
+        const text = await fs.readFile(Path.join(DOCS_PATH, file), 'utf8')
+        for (const [, range] of text.matchAll(/"requiredServerVersion": "([^"]+)"/g)) {
+          found++
+          expect(semver.satisfies(serverVersion, range), `${file}: "${range}" with server ${serverVersion}`).to.be.true
+          // Servers before v2.39.0 have no plugins
+          expect(semver.satisfies('2.38.0', range), `${file}: "${range}" with server 2.38.0`).to.be.false
+        }
+      }
+      expect(found).to.be.at.least(6)
     })
 
     it('should accept what the server accepts', () => {

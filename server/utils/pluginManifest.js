@@ -1066,7 +1066,7 @@ function validatePluginManifest(manifest) {
   let requiredServerVersion = null
   if (manifest.requiredServerVersion !== undefined && manifest.requiredServerVersion !== null) {
     if (typeof manifest.requiredServerVersion !== 'string' || !semver.validRange(manifest.requiredServerVersion)) {
-      errors.push('"requiredServerVersion" must be a valid semver range (e.g. >=2.40.0)')
+      errors.push('"requiredServerVersion" must be a valid semver range (e.g. >=2.39.0)')
     } else {
       requiredServerVersion = manifest.requiredServerVersion
     }

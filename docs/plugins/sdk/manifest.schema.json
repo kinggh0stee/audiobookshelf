@@ -52,7 +52,7 @@
     },
     "requiredServerVersion": {
       "type": ["string", "null"],
-      "description": "semver range, e.g. \">=2.40.0\". The plugin does not start on other server versions."
+      "description": "semver range, e.g. \">=2.39.0\". The plugin does not start on other server versions."
     },
     "permissions": {
       "$ref": "#/definitions/permissions"
