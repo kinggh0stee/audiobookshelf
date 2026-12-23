@@ -151,7 +151,14 @@ POST /api/plugins/:pluginId/pages/:pageName/action
 
 The response is `{ "message" }`. Load the page again afterwards: the action may have changed it. The [Pages](README.md#pages) section of the README describes each block type.
 
-Pages with `"type": "html"` are the plugin's own [HTML pages](README.md#html-pages). Their content is a single `{ "type": "frame", "url": "/plugin-frames/…" }` block: the URL, below the server's address, is the page's file, signed for the user for 12 hours. Showing it needs a web view that runs the page in a sandbox and answers its messages the way the web client does (`client/components/plugins/PageFrame.vue`), so most apps should open these pages in the web client instead.
+Pages with `"type": "html"` are the plugin's own [HTML pages](README.md#html-pages). Their content is a single `{ "type": "frame", "url": "/plugin-frames/…" }` block: the URL, below the server's address, is the page's file, signed for the user for 12 hours. Showing it needs a web view that runs the page in a sandbox and answers its messages, so most apps should open these pages in the web client instead. A client that shows them itself has to:
+
+- Show the page in an `<iframe>` with `sandbox="allow-scripts allow-forms"`, and never add `allow-same-origin`.
+- Stop the frame from going anywhere else. The page can navigate its own frame, and only the policy of the document around it can block that: send that document with the `Content-Security-Policy` header `frame-src 'self'`, as the server does for the web client, or list only the server's address. Also remove the frame when it fires a second `load` event.
+- Only answer its own frame: check that `event.source` is the `contentWindow` of the iframe. `event.origin` is `"null"` for every sandboxed page, and the `href` in the `ready` message is only what the page says about itself, so neither proves anything.
+- Send the `init` message, with a `MessagePort`, once: after the first `load`.
+- Make the URL of a `request` message from `/api/plugins/{plugin id}/routes/` and the path in the message. Resolve `..`, also when written as `%2e%2e`, and refuse a path that ends up outside that prefix. Send it as the user, and send back only the status and the body.
+- Only follow `navigate` to the pages of the app that plugins may open, and ask the user before opening an `openLink` address, which must be `http` or `https`.
 
 ## Forms
 
