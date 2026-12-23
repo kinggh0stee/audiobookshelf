@@ -76,6 +76,34 @@ describe('Limits of plugins in their own process', function () {
     expect(Logger.warn.calledWithMatch(sinon.match(/\d+ log line\(s\) were left out/))).to.be.true
   })
 
+  describe('without the permission model, as in a single-file executable', () => {
+    beforeEach(() => {
+      sinon.stub(PluginManager, 'getPermissionFlag').returns(null)
+    })
+
+    it('should not run a plugin that should be isolated', async () => {
+      const plugin = await startPlugin(`return { message: String(process.pid) }`)
+      expect(plugin.status).to.equal('failed')
+      expect(plugin.error).to.match(/cannot isolate plugins/)
+      expect(plugin.process).to.be.null
+      const error = await PluginManager.enablePlugin(PLUGIN_ID, { hash: plugin.hash }).catch((e) => e)
+      expect(error.status).to.equal(400)
+      expect(error.message).to.match(/ALLOW_UNSANDBOXED_PLUGINS=1/)
+    })
+
+    it('should run it when the server owner allows that', async () => {
+      const plugin = await startPlugin(`return { message: String(process.pid) }`, {}, { allowUnsandboxed: true })
+      expect(plugin.status).to.equal('running')
+      expect(await run(plugin)).to.deep.include({ success: true, message: String(plugin.process.pid) })
+    })
+
+    it('should run plugins with full access, which are not isolated anywhere', async () => {
+      const plugin = await startPlugin(`return { message: 'in the server' }`, { permissions: { fullAccess: true } })
+      expect(plugin.status).to.equal('running')
+      expect(await run(plugin)).to.deep.include({ success: true, message: 'in the server' })
+    })
+  })
+
   it('should run a limited number of API calls of a plugin at once, and answer all of them', async () => {
     const plugin = await startPlugin(
       `

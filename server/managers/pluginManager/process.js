@@ -24,7 +24,7 @@ const { HOOK_NAMES, CRASH_WINDOW_MS, DATA_FOLDER_NAME, isPlainObject, realpathOr
 /** Running plugins: inside the server or in their own process, their context and server events. The methods are added to PluginManager. */
 class PluginManagerProcess {
   /**
-   * @param {PluginEntry} plugin
+   * @param {Pick<PluginEntry, 'manifest'>} plugin
    * @returns {boolean} the plugin runs in its own process. Plugins with the "fullAccess" permission,
    * and plugins written for API version 0, run inside the server process.
    */

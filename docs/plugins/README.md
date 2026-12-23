@@ -22,11 +22,12 @@ Plugins are off by default. To turn them on, set the environment variable `ALLOW
 
 When plugins are on, admins see a **Plugins** page in the settings of the web client. The web client screens are a separate change in [audiobookshelf-client-react](https://github.com/audiobookshelf/audiobookshelf-client-react). Without them, plugins are managed with the [HTTP API](#http-api).
 
-| Environment variable     | Description                                                                                                     |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `ALLOW_PLUGINS`          | `1` turns plugins on                                                                                            |
-| `DEV_PLUGINS_PATH`       | A second plugins folder, for plugin development. See [Development plugins folder](#development-plugins-folder). |
-| `PLUGIN_MEMORY_LIMIT_MB` | Memory limit of each plugin process, in MB. Defaults to `512`. See [The plugin process](#the-plugin-process).   |
+| Environment variable        | Description                                                                                                                  |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `ALLOW_PLUGINS`             | `1` turns plugins on                                                                                                         |
+| `DEV_PLUGINS_PATH`          | A second plugins folder, for plugin development. See [Development plugins folder](#development-plugins-folder).              |
+| `ALLOW_UNSANDBOXED_PLUGINS` | `1` runs plugins that should be isolated on servers that cannot isolate them. See [The plugin process](#the-plugin-process). |
+| `PLUGIN_MEMORY_LIMIT_MB`    | Memory limit of each plugin process, in MB. Defaults to `512`. See [The plugin process](#the-plugin-process).                |
 
 ## Managing plugins
 
@@ -247,7 +248,7 @@ When a plugin asks for something it has no permission for, the call throws an er
 - **API calls**: the server runs at most 50 calls from a plugin at the same time. More calls wait.
 - **Stopping**: when the plugin stops, the server calls `shutdown`, then ends the process. Its timers and connections end with it.
 
-> The permission model is not available when the server runs from the single-file executable that `pkg` builds. The Plugins page then warns that plugin processes can read and write the same files as the server, and start processes. They still cannot see the server's environment, and the network limits still apply.
+> The permission model is not available when the server runs from the single-file executable that `pkg` builds, as in the Windows and Debian packages. Nothing then stops a plugin's process from reading the server's files, starting other processes or getting around the network limits, so plugins that should run in their own process do not start there. Run the server with Docker or Node.js to use them. If you trust your plugins with everything the server can access, set `ALLOW_UNSANDBOXED_PLUGINS=1` to run them anyway.
 
 #### Crashes
 
