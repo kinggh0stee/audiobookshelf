@@ -555,6 +555,7 @@ The web client shows the file in a sandboxed frame. The page cannot get to the w
 - It runs with an opaque origin, also when its link is opened on its own: it cannot read the web client's page, storage or cookies.
 - It cannot make requests: `fetch`, XHR, WebSocket and loading anything from other sites are blocked. It can load the files in the plugin's `ui` folder, and images and fonts from `data:` URLs.
 - It cannot open popups, navigate the web client or submit forms to other pages.
+- It cannot leave for another site: with plugins on, the server tells browsers that frames in the web client can only show pages of the server itself.
 
 Instead, the page asks the web client to do things for it, with the script the server adds at `_abs/frame.js`:
 
@@ -573,7 +574,7 @@ Things to know:
 
 - Only users who can open the page get its link, which is signed by the server and works for 12 hours. The link gives access to all files in the `ui` folder, so keep data out of them: load it from a route, which checks `access` for every request.
 - Show data from users as text, with `textContent`, not `innerHTML`: a script injected into the page can do anything the page can, including calling the plugin's routes as the user.
-- The page can still send data to other sites by navigating its own frame to them, which browsers cannot block. The web client stops answering a document that is not at the page's signed link, but data the page already has can leave this way. Approving `htmlPages` means trusting the plugin with what its pages show.
+- These limits come from the browser. They stop a page from sending data to other sites in the ways above, but they are not a guarantee: not every browser can block WebRTC connections, for example. Approving `htmlPages` means trusting the plugin with what its pages show.
 - Files named `_abs/…` are added by the server: a plugin's own files cannot use that folder name.
 - Apps that cannot show HTML pages open them in the web client. Plugin pages list `type`: `html` or `blocks`.
 

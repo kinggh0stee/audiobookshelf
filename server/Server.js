@@ -15,6 +15,7 @@ const fileUtils = require('./utils/fileUtils')
 const { sweepUploadTempFiles } = require('./utils/fileUploadMiddleware')
 const { toNumber } = require('./utils/index')
 const { getRequestOrigin } = require('./utils/requestUtils')
+const { getWebAppSecurityPolicy } = require('./utils/pluginFrames')
 const Logger = require('./Logger')
 
 const Auth = require('./Auth')
@@ -266,10 +267,9 @@ class Server {
     const app = express()
 
     app.use((req, res, next) => {
-      if (!global.ServerSettings.allowIframe) {
-        // Prevent clickjacking by disallowing iframes
-        res.setHeader('Content-Security-Policy', "frame-ancestors 'self'")
-      }
+      // Limits who can show the web app in a frame and, with plugins on, what frames in the web app can show
+      const securityPolicy = getWebAppSecurityPolicy({ allowIframe: global.ServerSettings.allowIframe, pluginsEnabled: PluginManager.enabled })
+      if (securityPolicy) res.setHeader('Content-Security-Policy', securityPolicy)
 
       // Security: Prevent referrer leakage to protect against token exposure
       // Using 'no-referrer' to completely prevent token leakage in referer headers

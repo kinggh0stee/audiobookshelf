@@ -11,6 +11,8 @@ const { PLUGIN_UI_FOLDER, isUiFilePath } = require('./pluginManifest')
  * so even when opened directly they run with an opaque origin, without the web app's storage or cookies.
  * The policy also blocks network requests ("connect-src 'none'") and loading anything from other sites.
  * The frame talks to the web app with postMessage, and the web app only lets it call the plugin's own routes.
+ * A page's own policy cannot stop it from navigating its frame to another site, with data in the URL or to show
+ * a fake login there. The policy of the page around the frame can: see getWebAppSecurityPolicy.
  *
  * The token in the URL is signed by the server and names the user and the page, so only users who can open
  * the page can load the files, without the frame needing the user's credentials.
@@ -50,7 +52,9 @@ const FRAME_CONTENT_TYPES = {
  * Sent with every frame file. "sandbox" without "allow-same-origin" gives the document an opaque origin,
  * also when it is opened outside the web app. "allow-scripts" and "allow-forms" let the page run its own code.
  * Popups, top navigation, modals and downloads stay blocked. Only files of the plugin can be loaded,
- * and fetch, XHR, WebSocket and EventSource are blocked: data comes through the web app.
+ * and fetch, XHR, WebSocket and EventSource are blocked: data comes through the web app. "webrtc" blocks
+ * peer connections in browsers that know it; others ignore it.
+ * "allow-forms" does not let a page send forms ("form-action" blocks that), but without it scripts get no submit events.
  */
 const FRAME_CONTENT_SECURITY_POLICY = [
   'sandbox allow-scripts allow-forms',
@@ -61,6 +65,7 @@ const FRAME_CONTENT_SECURITY_POLICY = [
   "font-src 'self' data:",
   "media-src 'self' data: blob:",
   "connect-src 'none'",
+  "webrtc 'block'",
   "frame-src 'none'",
   "worker-src 'none'",
   "object-src 'none'",
@@ -68,6 +73,29 @@ const FRAME_CONTENT_SECURITY_POLICY = [
   "form-action 'none'",
   "frame-ancestors 'self'"
 ].join('; ')
+
+/**
+ * Frames in the web app can only show the server's own pages and documents the web app makes itself (the ebook
+ * reader uses blob: URLs). Browsers check this for every navigation of a frame, also when the page in the frame
+ * starts it, and for redirects.
+ */
+const WEB_APP_FRAME_SRC = "frame-src 'self' blob: data:"
+
+/**
+ * The Content-Security-Policy header of the web app and everything else the server sends, except plugin frames
+ *
+ * @param {Object} options
+ * @param {boolean} options.allowIframe server setting: other sites can show the web app in a frame
+ * @param {boolean} options.pluginsEnabled
+ * @returns {string|null} null for no header
+ */
+function getWebAppSecurityPolicy({ allowIframe, pluginsEnabled }) {
+  const directives = []
+  // Prevent clickjacking by disallowing iframes
+  if (!allowIframe) directives.push("frame-ancestors 'self'")
+  if (pluginsEnabled) directives.push(WEB_APP_FRAME_SRC)
+  return directives.join('; ') || null
+}
 
 const FRAME_HEADERS = {
   'Content-Security-Policy': FRAME_CONTENT_SECURITY_POLICY,
@@ -192,6 +220,7 @@ module.exports = {
   FRAME_SDK_PREFIX,
   FRAME_CONTENT_SECURITY_POLICY,
   FRAME_HEADERS,
+  getWebAppSecurityPolicy,
   createFrameToken,
   verifyFrameToken,
   getUiFolder,
