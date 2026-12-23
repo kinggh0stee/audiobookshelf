@@ -1013,7 +1013,7 @@ module.exports.onConfigSave = async (context, config) => {
       await PluginManager.runAction(plugin, PluginManager.getExtension(plugin, 'report'), { user, libraryItem }, { reason: 'x' })
 
       const [context] = calls('example', 'onAction')[0].args
-      expect(context.user).to.deep.equal({ id: 'u1', username: 'user', type: 'user' })
+      expect(context.user).to.deep.equal({ id: 'u1', username: 'user', type: 'user', permissions: { update: false, delete: false, download: false, upload: false } })
       expect(context.libraryItem).to.deep.equal({ id: 'li1', media: {} })
     })
 
@@ -1592,7 +1592,7 @@ for (const hook of ['onAction', 'onPanel', 'onJob', 'onRequest', 'onMetadataSear
         expect(await getPanel()).to.deep.equal({ panel: { title: 'Ratings', text: null, rows: [{ label: 'Average', value: '4.5' }], links: [{ label: 'Open', url: 'https://example.com/book' }] } })
         const [context, extensionName, target] = lastCall('onPanel').args
         expect([extensionName, target]).to.deep.equal(['info', 'item.detail.panel'])
-        expect(context.user).to.deep.equal({ id: reader.id, username: 'reader', type: 'user' })
+        expect(context.user).to.deep.equal({ id: reader.id, username: 'reader', type: 'user', permissions: { update: false, delete: false, download: true, upload: false } })
         expect(context.userConfig).to.deep.equal({ shelf: 'to-read' })
         expect(context.libraryItem).to.deep.equal({ id: 'li1' })
       })

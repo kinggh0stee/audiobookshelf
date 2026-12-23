@@ -42,10 +42,10 @@ const isPlainObject = (value) => !!value && typeof value === 'object' && !Array.
  * @property {{ on: (name: string, handler: (payload: Object) => any) => (() => void), names: readonly string[] }} events
  * @property {PluginStorageApi} storage
  * @property {() => Object<string, any>} getConfig The saved config, including password fields
- * @property {{ get: (id: string) => Promise<Object|null> }} libraryItems
+ * @property {{ get: (id: string, options?: { userId?: string }) => Promise<Object|null> }} libraryItems with userId, null for items the user cannot access
  * @property {PluginUsersApi} users
  * @property {AbortSignal} [signal] In hooks: aborts when the hook times out or the plugin stops
- * @property {PluginPlainUser} [user] In hooks run for a user
+ * @property {PluginPlainUser & { permissions: { update: boolean, delete: boolean, download: boolean, upload: boolean } }} [user] In hooks run for a user
  * @property {Object<string, any>} [userConfig] In hooks run for a user: their settings for the plugin
  * @property {PluginStorageApi} [userStorage] In hooks run for a user: the plugin's storage for them
  * @property {Object} internals Server modules. Not part of the stable API: they can change in any server release.
@@ -244,10 +244,17 @@ function createPluginApiV1(manager, entry, extra = {}) {
     }),
     getConfig: () => structuredClone(isPlainObject(entry.instance?.config) ? entry.instance.config : {}),
     libraryItems: {
-      get: async (id) => {
+      get: async (id, options) => {
+        if (options !== undefined && !isPlainObject(options)) throw new Error('The options of libraryItems.get must be an object, like { userId: context.user.id }')
         if (typeof id !== 'string' || !id) return null
         const libraryItem = await Database.libraryItemModel.getExpandedById(id)
-        return libraryItem ? libraryItem.toOldJSONExpanded() : null
+        if (!libraryItem) return null
+        // A userId that is there but empty is a mistake in the plugin, so it finds nothing
+        if (options && 'userId' in options) {
+          const user = typeof options.userId === 'string' && options.userId ? await Database.userModel.getUserById(options.userId) : null
+          if (!user?.isActive || !user.checkCanAccessLibraryItem(libraryItem)) return null
+        }
+        return libraryItem.toOldJSONExpanded()
       }
     },
     users: {

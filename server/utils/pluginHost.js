@@ -564,7 +564,11 @@ function startHost() {
       storage: pluginStorage,
       getConfig: () => structuredClone(state.config),
       libraryItems: {
-        get: (id) => callServer('libraryItems.get', { id })
+        get: async (id, options) => {
+          if (options !== undefined && !isPlainObject(options)) throw new Error('The options of libraryItems.get must be an object, like { userId: context.user.id }')
+          // undefined is left out of JSON, and without a userId the server does not check what a user can access
+          return callServer('libraryItems.get', options && 'userId' in options ? { id, userId: options.userId ?? null } : { id })
+        }
       },
       users: {
         get: (id) => callServer('users.get', { id }),

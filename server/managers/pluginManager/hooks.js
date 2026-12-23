@@ -160,7 +160,8 @@ class PluginManagerHooks {
   async getUserContext(plugin, user) {
     const userData = await this.getUserData(plugin, user.id)
     return {
-      user: toPlainUser(user),
+      // What the user can do on the server, so plugins can refuse the same
+      user: { ...toPlainUser(user), permissions: { update: !!user.canUpdate, delete: !!user.canDelete, download: !!user.canDownload, upload: !!user.canUpload } },
       userConfig: this.getUserConfig(plugin, userData),
       // Becomes context.userStorage, the storage API (see getContext)
       userStorage: { userId: user.id, storage: isPlainObject(userData?.storage) ? structuredClone(userData.storage) : {} }

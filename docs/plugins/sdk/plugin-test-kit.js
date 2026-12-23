@@ -42,6 +42,8 @@ const util = require('util')
  * @property {string} username
  * @property {string} type root, admin, user or guest
  * @property {boolean} [isActive] defaults to true
+ * @property {{ update?: boolean, delete?: boolean, download?: boolean, upload?: boolean }} [permissions] what they can do. Defaults to what new accounts of their type can do.
+ * @property {string[]} [hiddenLibraryItemIds] ids of library items they cannot access: libraryItems.get(id, { userId }) returns null
  * @property {Object<string, any>} [config] their saved settings for the plugin ("userConfig" in manifest.json)
  * @property {Object<string, any>} [storage] the plugin's storage for them
  *
@@ -60,7 +62,7 @@ const util = require('util')
  * @property {'debug'|'info'|'warn'|'error'} level
  * @property {string} message
  *
- * @typedef {{ id: string, username: string, type: string }} UserInput a user: id, username and type (root, admin, user or guest)
+ * @typedef {{ id: string, username: string, type: string, permissions?: TestUser['permissions'] }} UserInput a user: id, username and type (root, admin, user or guest)
  *
  * @typedef {Object<string, any> & { user?: UserInput|string }} ContextProps Properties to add to the context of a hook,
  * like the libraryItem of onAction. `user` can be a user object or the id of one of the users.
@@ -289,6 +291,11 @@ function createPluginTester(plugin, options = {}) {
     return entry
   }
   const toPlainUser = (user) => ({ id: user.id, username: user.username, type: user.type })
+  /** @param {TestUser|UserInput} user */
+  const toHookUser = (user) => {
+    const isAdminOrUp = user.type === 'root' || user.type === 'admin'
+    return { ...toPlainUser(user), permissions: { update: isAdminOrUp, delete: user.type === 'root', download: true, upload: isAdminOrUp, ...user.permissions } }
+  }
   /** Wait for writes the plugin did not wait for, so tests can check tester.storage right after a hook */
   const waitForWrites = () => Promise.all([storage, ...[...users.values()].map((entry) => entry.storage)].map((holder) => holder.queue))
 
@@ -304,13 +311,13 @@ function createPluginTester(plugin, options = {}) {
     /** @type {Object<string, any>} */
     const userProps = {}
     if (user !== undefined && user !== null) {
-      const plainUser = typeof user === 'string' ? toPlainUser(getUserEntry(user).user) : toJson(toPlainUser(user), 'user')
-      let entry = users.get(plainUser.id)
+      const hookUser = typeof user === 'string' ? toHookUser(getUserEntry(user).user) : toJson(toHookUser(user), 'user')
+      let entry = users.get(hookUser.id)
       if (!entry) {
-        entry = { user: { ...plainUser, isActive: true }, config: null, storage: { data: {} } }
-        users.set(plainUser.id, entry)
+        entry = { user: { ...hookUser, isActive: true }, config: null, storage: { data: {} } }
+        users.set(hookUser.id, entry)
       }
-      userProps.user = plainUser
+      userProps.user = hookUser
       userProps.userConfig = userConfigOf(entry)
       userProps.userStorage = createStorage(entry.storage, { isSnapshot: true })
     }
@@ -346,8 +353,13 @@ function createPluginTester(plugin, options = {}) {
       storage: createStorage(storage),
       getConfig: () => structuredClone(config),
       libraryItems: {
-        get: async (id) => {
+        get: async (id, options) => {
+          if (options !== undefined && !isPlainObject(options)) throw new Error('The options of libraryItems.get must be an object, like { userId: context.user.id }')
           requirePermission('libraryItems')
+          if (options && 'userId' in options) {
+            const entry = typeof options.userId === 'string' ? users.get(options.userId) : null
+            if (!entry || entry.user.isActive === false || entry.user.hiddenLibraryItemIds?.includes(id)) return null
+          }
           return typeof id === 'string' && libraryItems.has(id) ? structuredClone(libraryItems.get(id)) : null
         }
       },

@@ -430,6 +430,31 @@ module.exports.onUserConfigSave = async (context, values) => ({ message: (contex
       expect(tester.handlerCount('mediaProgress.finished')).to.equal(0)
     })
 
+    it('should tell the plugin what users can see and do', async () => {
+      await fs.writeFile(
+        Path.join(pluginDir, 'index.js'),
+        INDEX_JS.replace(
+          /module\.exports\.onAction = [^]*?\n}\n/,
+          () => `module.exports.onAction = async (context) => {
+  const get = async (options) => !!(await context.libraryItems.get('li1', options))
+  return { permissions: context.user.permissions, all: await get(), user: await get({ userId: context.user.id }), missing: await get({ userId: undefined }) }
+}
+`
+        )
+      )
+      const tester = createPluginTester(pluginDir, {
+        libraryItems: [{ id: 'li1' }],
+        users: [
+          { id: 'u1', username: 'alice', type: 'admin', permissions: { update: false } },
+          { id: 'u2', username: 'bob', type: 'user', hiddenLibraryItemIds: ['li1'] }
+        ]
+      })
+      await tester.start()
+      expect(await tester.run('onAction', { user: 'u1' })).to.deep.equal({ permissions: { update: false, delete: false, download: true, upload: true }, all: true, user: true, missing: false })
+      expect(await tester.run('onAction', { user: 'u2' })).to.deep.equal({ permissions: { update: false, delete: false, download: true, upload: false }, all: true, user: false, missing: false })
+      await tester.stop()
+    })
+
     it('should check permissions and values like the server', async () => {
       const tester = createPluginTester(pluginDir, { users: [{ id: 'u1', username: 'alice', type: 'user' }] })
       await tester.start()
