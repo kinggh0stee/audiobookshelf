@@ -55,16 +55,32 @@ describe('pluginHost', () => {
 
   describe('getConnectTarget', () => {
     it('should find where a socket connects from the arguments of socket.connect', () => {
+      const net = require('net')
       const callback = () => {}
-      // net.connect and http agents pass [options, callback] as the first argument
-      expect(getConnectTarget([[{ host: 'example.com', port: 443 }, callback]])).to.deep.equal({ host: 'example.com', port: 443 })
-      expect(getConnectTarget([[{ path: '/run/docker.sock' }, null]])).to.deep.equal({ path: '/run/docker.sock' })
+      // net.connect and http agents pass a pre-normalized [options, callback] array, marked by net
+      expect(getConnectTarget([net._normalizeArgs([{ host: 'example.com', port: 443 }, callback])])).to.deep.equal({ host: 'example.com', port: 443 })
+      expect(getConnectTarget([net._normalizeArgs([{ path: '/run/docker.sock' }])])).to.deep.equal({ path: '/run/docker.sock' })
       expect(getConnectTarget([{ host: '::1', port: '8080' }])).to.deep.equal({ host: '::1', port: 8080 })
       expect(getConnectTarget([{ port: 80 }, callback])).to.deep.equal({ host: 'localhost', port: 80 })
       expect(getConnectTarget([8080, 'example.com', callback])).to.deep.equal({ host: 'example.com', port: 8080 })
       expect(getConnectTarget(['8080'])).to.deep.equal({ host: 'localhost', port: 8080 })
       expect(getConnectTarget(['/tmp/socket'])).to.deep.equal({ path: '/tmp/socket' })
       expect(getConnectTarget(['\\\\.\\pipe\\name'])).to.deep.equal({ path: '\\\\.\\pipe\\name' })
+    })
+
+    it('should read the real target from an array that net did not normalize (allowlist bypass)', () => {
+      const net = require('net')
+      // net.connect/http agents pass a pre-normalized [options, callback] array: element 0 is the options
+      expect(getConnectTarget([net._normalizeArgs([{ host: 'example.com', port: 80 }, () => {}])])).to.deep.equal({ host: 'example.com', port: 80 })
+      // A plain array is used by net as the options object itself, so host/port come from its own properties,
+      // not from element 0. The guard must read the same place or it checks a decoy and dials elsewhere.
+      const args = [{ host: 'api.example.com', port: 443 }]
+      args.host = '127.0.0.1'
+      args.port = 9229
+      expect(getConnectTarget([args])).to.deep.equal({ host: '127.0.0.1', port: 9229 })
+      const pathArgs = [{ host: 'api.example.com', port: 443 }]
+      pathArgs.path = '/var/run/docker.sock'
+      expect(getConnectTarget([pathArgs])).to.deep.equal({ path: '/var/run/docker.sock' })
     })
   })
 

@@ -34,6 +34,15 @@ const attempt = async (fn) => {
   }
 }
 
+// Inject a raw protocol message straight onto the message channel (fd 4), framed like pluginProcess.js.
+// A plugin can reach the channel but the server still validates everything it receives.
+const sendRaw = (message) => {
+  const body = Buffer.from(JSON.stringify(message), 'utf8')
+  const header = Buffer.allocUnsafe(4)
+  header.writeUInt32BE(body.length, 0)
+  fs.writeSync(4, Buffer.concat([header, body]))
+}
+
 const ops = {
   echo: (context, arg) => ({ arg, user: context.user, userConfig: context.userConfig, libraryItem: context.libraryItem, hasSignal: context.signal instanceof AbortSignal }),
   pid: () => process.pid,
@@ -86,22 +95,93 @@ const ops = {
   rawMessage: (context, arg) => ({ message: arg }),
   rawError: (context, arg) => ({ error: arg }),
   subscribeRaw: (context, name) => {
-    process.send({ type: 'subscribe', name })
+    sendRaw({ type: 'subscribe', name })
     return 'sent'
   },
-  apiRaw: (context, method) =>
-    new Promise((resolve) => {
-      const id = 1e9
-      process.on('message', (message) => {
-        if (message && message.type === 'apiResult' && message.id === id) resolve(message)
-      })
-      process.send({ type: 'api', id, method, args: {} })
-    }),
+  apiRaw: (context, method) => {
+    sendRaw({ type: 'api', id: 1e9, method, args: {} })
+    return 'sent'
+  },
   log: (context, text) => {
     context.log.warn(text, { n: 1 })
     console.log('stdout ' + text)
     console.error('stderr ' + text)
     return 'logged'
+  },
+  signalParent: () => attempt(() => process.kill(process.ppid, 'SIGUSR1')),
+  debugParent: () => attempt(() => process._debugProcess(process.ppid)),
+  killParent: () => attempt(() => process.kill(process.ppid, 'SIGKILL')),
+  // The allowlist bypass: element 0 names an allowed target, but net reads host/port off the array itself
+  connectArray: (context, arg) =>
+    attempt(() => {
+      const [decoyPort, realPort] = String(arg).split(',').map(Number)
+      const args = [{ host: '127.0.0.1', port: decoyPort }]
+      args.host = '127.0.0.1'
+      args.port = realPort
+      return new Promise((resolve, reject) => {
+        const socket = net.connect(args)
+        socket.on('connect', () => {
+          socket.destroy()
+          resolve('connected')
+        })
+        socket.on('error', reject)
+      })
+    }),
+  connectLookup: (context, arg) =>
+    attempt(
+      () =>
+        new Promise((resolve, reject) => {
+          const socket = net.connect({ host: '127.0.0.1', port: Number(arg), lookup: (hostname, options, cb) => cb(null, '127.0.0.1', 4) })
+          socket.on('connect', () => {
+            socket.destroy()
+            resolve('connected')
+          })
+          socket.on('error', reject)
+        })
+    ),
+  // host/port as getters: allowed on the first read (what the guard sees), blocked after (what net would read)
+  connectGetter: (context, arg) => {
+    const [allowedPort, blockedPort] = String(arg).split(',').map(Number)
+    let portReads = 0
+    return attempt(
+      () =>
+        new Promise((resolve, reject) => {
+          const options = {
+            get host() {
+              return '127.0.0.1'
+            },
+            get port() {
+              portReads += 1
+              return portReads <= 1 ? allowedPort : blockedPort
+            }
+          }
+          const socket = net.connect(options)
+          socket.on('connect', () => {
+            const port = socket.remotePort
+            socket.destroy()
+            resolve('connected:' + port)
+          })
+          socket.on('error', reject)
+        })
+    )
+  },
+  // Raw bytes to the ipc fd (3): without the fix this crashes the server's ipc parser
+  writeIpc: () => {
+    try {
+      require('fs').writeSync(3, '{ not json')
+    } catch (error) {
+      return 'write failed: ' + error.code
+    }
+    return 'wrote'
+  },
+  // Raw bytes to the message channel (fd 4): the server must drop this plugin, not crash
+  writeChannel: () => {
+    try {
+      require('fs').writeSync(4, '{ not json')
+    } catch (error) {
+      return 'write failed: ' + error.code
+    }
+    return 'wrote'
   }
 }
 
@@ -509,7 +589,10 @@ describe('PluginManager with plugins in their own process', function () {
       // The plugin's own settings for a user need no permission
       expect(await run('userConfig', reader.id)).to.deep.equal({ ok: true, value: {} })
       expect(await run('internals')).to.deep.include({ ok: false })
-      expect(await run('apiRaw', 'Database.models')).to.deep.include({ ok: false, error: 'Unknown plugin API call "Database.models"' })
+      // A raw api message injected onto the channel cannot crash the server or read a reply back;
+      // the server handles the unknown call safely and the plugin keeps running.
+      expect(await run('apiRaw', 'Database.models')).to.equal('sent')
+      expect(await run('pid')).to.be.a('number')
     })
   })
 
@@ -594,6 +677,30 @@ describe('PluginManager with plugins in their own process', function () {
         const port = await listen()
         expect(await run('fetch', `http://127.0.0.1:${port}/any`)).to.deep.equal({ ok: true, value: 'hello from /any' })
       })
+
+      it('should not let a plugin reach a blocked host with an argument array or a custom lookup', async () => {
+        const allowedPort = await listen()
+        const blockedPort = await listen()
+        await startPlugin({ permissions: { network: [`127.0.0.1:${allowedPort}`] } })
+        // The allowed port still works
+        expect(await run('fetch', `http://127.0.0.1:${allowedPort}/a`)).to.deep.equal({ ok: true, value: 'hello from /a' })
+        // An array that names the allowed port in element 0 but really dials the blocked port
+        expect(await run('connectArray', `${allowedPort},${blockedPort}`)).to.deep.include({ ok: false, code: 'ERR_PLUGIN_NETWORK' })
+        // A custom DNS lookup is refused even for an otherwise-allowed target (it could resolve anywhere)
+        expect(await run('connectLookup', String(allowedPort))).to.deep.include({ ok: false, code: 'ERR_PLUGIN_NETWORK' })
+      })
+
+      it('should dial the host and port it checked, even when they are getters that change', async () => {
+        const allowedPort = await listen()
+        const blockedPort = await listen()
+        await startPlugin({ permissions: { network: [`127.0.0.1:${allowedPort}`] } })
+        const result = await run('connectGetter', `${allowedPort},${blockedPort}`)
+        // The guard reads host/port once and passes that snapshot on, so the connection never reaches
+        // the blocked port the getter switches to. It either connects to the checked (allowed) port or
+        // is refused; it must not reach the blocked port.
+        if (result.ok) expect(result.value).to.not.equal(`connected:${blockedPort}`)
+        else expect(result).to.include({ code: 'ERR_PLUGIN_NETWORK' })
+      })
     })
 
     describe('files and processes', () => {
@@ -627,6 +734,38 @@ describe('PluginManager with plugins in their own process', function () {
         expect(await run('spawn')).to.deep.include({ ok: false, code: 'ERR_ACCESS_DENIED' })
         expect(await run('worker')).to.deep.include({ ok: false, code: 'ERR_ACCESS_DENIED' })
       })
+    })
+  })
+
+  describe('isolation from the server process', () => {
+    it('should not let a plugin signal the server process', async () => {
+      await startPlugin()
+      // Without the fix process.kill(ppid, 'SIGUSR1') / process._debugProcess(ppid) would open the
+      // server's inspector, and SIGKILL would stop the server. The stubs throw instead.
+      expect(await run('signalParent')).to.deep.include({ ok: false })
+      expect((await run('signalParent')).message).to.match(/process\.kill/)
+      expect(await run('debugParent')).to.deep.include({ ok: false })
+      expect(await run('killParent')).to.deep.include({ ok: false })
+      // The server process is unharmed and the plugin still answers
+      expect(await run('pid')).to.equal(PluginManager.getPlugin(PLUGIN_ID).process.pid)
+    })
+
+    it('should not crash the server when a plugin writes raw bytes to the ipc fd', async () => {
+      await startPlugin()
+      // Without the fix these bytes reach Node's ipc parser in the server and crash this process.
+      // The host closes the ipc channel at startup, so the write just fails in the plugin.
+      expect(await run('writeIpc')).to.equal('write failed: EBADF')
+      expect(await run('pid')).to.equal(PluginManager.getPlugin(PLUGIN_ID).process.pid)
+    })
+
+    it('should drop a plugin that sends a malformed framed message, without crashing the server', async () => {
+      await startPlugin({}, { initOptions: { restartDelaysMs: [50], pingIntervalMs: 50, unresponsiveTimeoutMs: 2000 } })
+      const firstPid = plugin.process.pid
+      await run('writeChannel').catch(() => {})
+      // The server kills the offending process and restarts the plugin; it never crashes itself.
+      await waitFor(() => !isAlive(firstPid))
+      await waitFor(() => PluginManager.getPlugin(PLUGIN_ID).status === 'running')
+      expect(PluginManager.getPlugin(PLUGIN_ID).process.pid).to.not.equal(firstPid)
     })
   })
 
