@@ -244,6 +244,24 @@ describe('LibraryController library folder validation', () => {
     expect(res.send.firstCall.args[0]).to.equal(uploadPath.PROTECTED_LIBRARY_FOLDER_MESSAGE)
   })
 
+  it('only accepts a plugin metadata provider for libraries of its media type', async () => {
+    const provider = 'plugin-0f5c2a4e-3b1d-4c55-9a77-6a0d8f1c2b3e-catalog'
+    sinon.stub(PluginManager, 'getMetadataProvider').callsFake((slug) => (slug === provider ? { provider: { name: 'catalog', mediaType: 'book' } } : null))
+    const update = async (mediaType, body) => {
+      const library = await Database.libraryModel.create({ name: 'L', mediaType, provider: 'google' })
+      const res = { ...makeRes(), json: sinon.spy() }
+      await LibraryController.update({ user: adminUser, library: await Database.libraryModel.findByIdWithFolders(library.id), body }, res)
+      return [res.status.calledWith(400), (await Database.libraryModel.findByPk(library.id)).provider]
+    }
+    expect(await update('book', { provider })).to.deep.equal([false, provider])
+    expect(await update('podcast', { provider })).to.deep.equal([true, 'google'])
+    expect(await update('book', { provider: `${provider}-gone` })).to.deep.equal([true, 'google'])
+
+    const res = makeRes()
+    await LibraryController.create({ user: adminUser, body: { name: 'New', mediaType: 'podcast', provider, folders: [{ path: Path.join(os.tmpdir(), 'abs-ordinary-library') }] } }, res)
+    expect(res.send.firstCall.args[0]).to.match(/provider is not available for this library/)
+  })
+
   it('create does not apply the folder restriction when plugins are off', async () => {
     PluginManager.enabled = false
     // Stub the side effects of a successful create so no real file watcher or socket is left running

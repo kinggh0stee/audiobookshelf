@@ -1641,7 +1641,36 @@ for (const hook of ['onAction', 'onPanel', 'onJob', 'onRequest', 'onMetadataSear
         expect(await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).to.include({ success: false, message: 'The job threw an error, see the server log' })
         PluginManager.jobTimeoutMs = 30
         behave({ onJob: 'hang' })
-        expect(await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).to.include({ success: false, message: 'Timed out after 0.03 seconds' })
+        expect(await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).to.include({ success: false, message: 'Timed out after 0.03 seconds. It runs again once this run has stopped. Reload the plugin to stop it now.' })
+      })
+
+      it('should not run a job again while a run that timed out goes on', async () => {
+        PluginManager.jobTimeoutMs = 30
+        let finish = null
+        behave({ onJob: () => new Promise((resolve) => (finish = resolve)) })
+        const state = await PluginManager.startJob(plugin, 'sync', { trigger: 'schedule' })
+        expect(state.success).to.be.false
+
+        // Admins see the failure, and that it is still running
+        const job = PluginManager.getJobJSON(plugin, plugin.manifest.jobs[0])
+        expect(job.isRunning).to.be.true
+        expect(job.lastRun.message).to.match(/Timed out/)
+        plugin.jobTasks[0].now()
+        await flushEvents()
+        expect(calls('features', 'onJob')).to.have.length(1)
+
+        finish()
+        await waitForJob()
+        behave({ onJob: () => ({ message: 'ok' }) })
+        expect(await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).to.include({ success: true, message: 'ok' })
+      })
+
+      it('should finish a job and log why when its last run cannot be saved', async () => {
+        sinon.stub(plugin.instance, 'save').rejects(new Error('SQLITE_BUSY'))
+        behave({ onJob: () => ({ message: 'ok' }) })
+        expect((await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).success).to.be.true
+        expect(plugin.runningJobs.size).to.equal(0)
+        expect(Logger.error.calledWithMatch(/Failed to save the last run of job "sync"/)).to.be.true
       })
 
       it('should not run a job twice at the same time', async () => {
@@ -1706,6 +1735,7 @@ for (const hook of ['onAction', 'onPanel', 'onJob', 'onRequest', 'onMetadataSear
         expect(PluginManager.checkUserCanUseRoute(reader, route('admin'))).to.be.false
         expect(PluginManager.checkUserCanUseRoute(admin, route('admin'))).to.be.true
         expect(PluginManager.checkUserCanUseRoute(admin, route('root'))).to.be.false
+        expect(PluginManager.checkUserCanUseRoute(admin, route('something else'))).to.be.false
       })
 
       it('should pass the request and user to onRequest and check the response', async () => {

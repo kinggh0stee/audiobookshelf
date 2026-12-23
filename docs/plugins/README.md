@@ -598,7 +598,7 @@ Things to know:
 
 `schedule` is a cron expression with 5 fields (minute, hour, day of month, month, day of week), in the server's time zone. The server calls `onJob(context, jobName)` on the schedule while the plugin runs. If the job is still running when it is due again, that run is skipped. A plugin can have up to 20 jobs.
 
-The plugin settings page lists the jobs with their schedule, next run and last run, and admins can run a job at once with "Run now". Return `{ message }` or `{ error }`: it is shown as the result of the last run. A job can run for up to an hour; then `context.signal` aborts and the run is marked as failed.
+The plugin settings page lists the jobs with their schedule, next run and last run, and admins can run a job at once with "Run now". Return `{ message }` or `{ error }`: it is shown as the result of the last run. A job can run for up to an hour; then `context.signal` aborts and the run is marked as failed. A job that ignores the signal goes on, and it does not start again until it is done, so two runs never do the same work at once. **Reload** stops it, if the plugin runs in its own process.
 
 ### API routes
 
