@@ -526,6 +526,10 @@ class PluginManager {
         const hashes = await hashPluginFolderWithContent(plugin.path)
         plugin.hash = hashes.hash
         plugin.contentHash = hashes.contentHash
+        // An isolated plugin can read everything in its folder, also what symlinks in it lead to, like the server's database
+        if (hashes.outsideLink && this.runsInOwnProcess(plugin)) {
+          throw new Error(`"${hashes.outsideLink}" is a symlink to outside the plugin folder. Plugins that run in their own process cannot have these: replace it with a copy of the files.`)
+        }
         plugin.signature = await verifyPluginSignature(plugin.path, { id: plugin.manifest.id, version: plugin.manifest.version, ...hashes })
       }
       plugin.instance = await Database.pluginModel.findByPk(plugin.manifest.id)
