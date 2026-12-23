@@ -9,6 +9,7 @@ const PluginRepositoryManager = require('./PluginRepositoryManager')
 const { hashFile, hashPluginFolderWithContent } = require('../utils/pluginFiles')
 const { verifyPluginSignature } = require('../utils/pluginSignature')
 const { validatePermissions } = require('../utils/pluginManifest')
+const { redactUrlQuery } = require('../utils/pluginUrls')
 
 /** A staged plugin that is not installed is removed after this long */
 const STAGED_MAX_AGE_MS = 30 * 60 * 1000
@@ -28,6 +29,7 @@ const STAGED_NOT_FOUND = 'This plugin was not found. Upload it or enter its link
  * @property {{ type: 'url', url: string }|{ type: 'file', filename: string }} origin
  * @property {string} sha256 of the zip
  * @property {import('../utils/pluginSignature').PluginSignature} signature
+ * @property {string[]} warnings what the root user should know before replacing the installed plugin with it
  * @property {string|null} signatureRefusal why the signing rules would refuse it, when it was staged
  * @property {number} createdAt
  * @property {NodeJS.Timeout} expireTimer
@@ -92,7 +94,7 @@ class PluginInstallManager {
     const { url, error } = validateDownloadUrl(urlInput)
     if (error) throw new PluginError(400, error)
 
-    Logger.info(`[PluginInstallManager] Downloading a plugin from "${url}"`)
+    Logger.info(`[PluginInstallManager] Downloading a plugin from "${redactUrlQuery(url)}"`)
     const zipPath = PluginManager.getTempDownloadPath()
     try {
       let sha256 = null
@@ -101,7 +103,7 @@ class PluginInstallManager {
       } catch (downloadError) {
         throw new PluginError(400, downloadError.message)
       }
-      return await this.stageZip(zipPath, { type: 'url', url }, sha256, 'The download')
+      return await this.stageZip(zipPath, { type: 'url', url: redactUrlQuery(url) }, sha256, 'The download')
     } finally {
       await fs.remove(zipPath).catch(() => {})
     }
@@ -158,8 +160,10 @@ class PluginInstallManager {
       const record = await Database.pluginModel.findByPk(manifest.id)
       const signatureRefusal = await PluginManager.getSignatureRefusal(signature, { pinnedKey: record?.signingKey || null })
 
+      const warnings = await PluginManager.getReplaceWarnings(installed, record, { manifest, source: origin, signature })
+
       /** @type {StagedPlugin} */
-      const staged = { id: crypto.randomUUID(), extractedPath, pluginRoot, manifest, origin, sha256, signature, signatureRefusal, createdAt: Date.now(), expireTimer: null }
+      const staged = { id: crypto.randomUUID(), extractedPath, pluginRoot, manifest, origin, sha256, signature, signatureRefusal, warnings, createdAt: Date.now(), expireTimer: null }
       staged.expireTimer = setTimeout(() => this.discard(staged.id), this.maxAgeMs)
       staged.expireTimer.unref?.()
       this.staged.set(staged.id, staged)
@@ -199,7 +203,9 @@ class PluginInstallManager {
       signature: staged.signature,
       // Why the plugin cannot be installed because of its signature, e.g. the installed version was signed and this one is not
       signatureRefusal: staged.signatureRefusal,
-      installed: installed?.manifest ? { name: installed.manifest.name, version: installed.manifest.version, source: installed.instance?.source || null } : null,
+      // What to check before replacing the installed plugin, e.g. that this one comes from somewhere else
+      warnings: staged.warnings || [],
+      installed: installed?.manifest ? { name: installed.manifest.name, version: installed.manifest.version, source: PluginManager.toJSONForAdmin(installed).source } : null,
       expiresAt: staged.createdAt + this.maxAgeMs
     }
   }
