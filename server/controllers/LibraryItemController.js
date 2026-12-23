@@ -20,6 +20,27 @@ const RssFeedManager = require('../managers/RssFeedManager')
 const CacheManager = require('../managers/CacheManager')
 const CoverManager = require('../managers/CoverManager')
 const ShareManager = require('../managers/ShareManager')
+const PluginManager = require('../managers/PluginManager')
+
+/** Library files that browsers show without running anything in them */
+const INLINE_FILE_TYPES = new Set([...globals.SupportedImageTypes, ...globals.SupportedAudioTypes, ...globals.TextFileTypes, 'pdf'])
+
+/**
+ * Users who can upload can put any file in a library, like an HTML page. A browser that opens one from the server's
+ * address runs its scripts as the user who opened it, and while plugins are on the root user can install code on the
+ * server. So while plugins are on, files that could be a web page are downloaded instead of shown.
+ *
+ * @param {Response} res
+ * @param {string} filePath
+ */
+function setLibraryFileHeaders(res, filePath) {
+  if (!PluginManager.enabled) return
+  // Without this, browsers guess the type of files the server has no type for from what is in them
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  if (!INLINE_FILE_TYPES.has(Path.extname(filePath).slice(1).toLowerCase())) {
+    res.attachment(Path.basename(filePath))
+  }
+}
 
 /**
  * @typedef RequestUserObject
@@ -994,6 +1015,7 @@ class LibraryItemController {
    */
   async getLibraryFile(req, res) {
     const libraryFile = req.libraryFile
+    setLibraryFileHeaders(res, libraryFile.metadata.path)
 
     if (global.XAccel) {
       const encodedURI = encodeUriPath(global.XAccel + libraryFile.metadata.path)
@@ -1143,6 +1165,7 @@ class LibraryItemController {
     const ebookFilePath = ebookFile.metadata.path
 
     Logger.info(`[LibraryItemController] User "${req.user.username}" requested download for item "${req.libraryItem.media.title}" ebook at "${ebookFilePath}"`)
+    setLibraryFileHeaders(res, ebookFilePath)
 
     if (global.XAccel) {
       const encodedURI = encodeUriPath(global.XAccel + ebookFilePath)
