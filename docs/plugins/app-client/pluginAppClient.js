@@ -123,7 +123,8 @@ function getValuesToSend(formFields, values) {
 /**
  * @param {Object} options
  * @param {(method: string, path: string, body?: Object) => Promise<*>} options.request sends a request to the server
- * with the user's token and returns the response body. It throws an Error with the response text when the status is 400 or more.
+ * with the user's token and returns the response body. When the status is 400 or more, it throws an Error with the response text
+ * as message and the status as `status`.
  * @param {SupportedFeatures} options.supported
  */
 function createPluginAppClient({ request, supported }) {
@@ -179,19 +180,23 @@ function createPluginAppClient({ request, supported }) {
      *
      * @param {string|null} [language] the app's language code, e.g. "de" or "pt-br"
      * @returns {Promise<boolean>} false when the server has plugins off, or sends a format this client does not know
+     * @throws when the request fails for another reason, like a lost connection or an expired token. The plugins from the last load stay.
      */
     async load(language = null) {
-      state.language = language || null
       let data
       try {
-        const query = langQuery()
+        const query = language ? `lang=${enc(language)}` : ''
         data = await request('GET', `/api/plugins/extensions${query ? `?${query}` : ''}`)
       } catch (error) {
-        // 404 when plugins are off on the server, or the server is older than plugins
+        // 404 when plugins are off on the server, or the server is older than plugins. Anything else says nothing
+        // about plugins, so the app should try again instead of hiding them.
+        if (error?.status !== 404) throw error
         state.plugins = []
         state.capabilities = null
+        state.language = language || null
         return false
       }
+      state.language = language || null
       state.capabilities = data?.capabilities || null
       state.plugins = Array.isArray(data?.plugins) ? data.plugins : []
       if (!this.isCompatible()) {

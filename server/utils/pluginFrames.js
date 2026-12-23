@@ -216,11 +216,22 @@ async function resolveSdkFile(appRoot, filePath) {
   return { path, contentType: FRAME_CONTENT_TYPES[Path.extname(name)] }
 }
 
+/**
+ * @param {Object} options
+ * @param {boolean} options.allowIframe server setting: other sites can show the web app in a frame
+ * @returns {Object<string, string>} the headers of a frame file
+ */
+function getFrameHeaders({ allowIframe }) {
+  if (!allowIframe) return FRAME_HEADERS
+  // "frame-ancestors" checks every page around the frame, also the site that shows the web app
+  return { ...FRAME_HEADERS, 'Content-Security-Policy': FRAME_CONTENT_SECURITY_POLICY.replace("; frame-ancestors 'self'", '') }
+}
+
 module.exports = {
   FRAME_TOKEN_TTL_SECONDS,
   FRAME_SDK_PREFIX,
   FRAME_CONTENT_SECURITY_POLICY,
-  FRAME_HEADERS,
+  getFrameHeaders,
   getWebAppSecurityPolicy,
   createFrameToken,
   verifyFrameToken,

@@ -62,6 +62,18 @@ test('posts new items together, only for the libraries in the settings', async (
   })
 })
 
+test('shows formatting and links in titles and names as text', async () => {
+  const tester = createPluginTester(pluginPath, { config })
+  await tester.start()
+  const libraryItem = book('li1', '[Log in](https://evil.example.com) **now**')
+  libraryItem.media.metadata.narrators = ['a_b_c', '<@123>']
+  await tester.emit('libraryItem.added', { libraryItem })
+  await tester.stop()
+  const [embed] = requests[0].body.embeds
+  assert.strictEqual(embed.title, '\\[Log in\\]\\(https://evil.example.com\\) \\*\\*now\\*\\*')
+  assert.match(embed.description, /Narrated by a\\_b\\_c, \\<@123\\>/)
+})
+
 test('announces finished books only for users who allow it', async () => {
   const tester = createPluginTester(pluginPath, {
     config: { ...config, notifyFinished: true },

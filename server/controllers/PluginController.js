@@ -5,7 +5,7 @@ const PluginRepositoryManager = require('../managers/PluginRepositoryManager')
 const PluginSigningManager = require('../managers/PluginSigningManager')
 const PluginInstallManager = require('../managers/PluginInstallManager')
 const fs = require('../libs/fsExtra')
-const { FRAME_HEADERS } = require('../utils/pluginFrames')
+const { getFrameHeaders } = require('../utils/pluginFrames')
 
 /**
  * @typedef RequestUserObject
@@ -741,7 +741,7 @@ class PluginController {
     if (!PluginManager.enabled) return res.sendStatus(404)
     const file = await PluginManager.getFrameFile(req.params.pluginId, req.params.token, req.params[0])
     if (!file) return res.sendStatus(404)
-    res.set({ ...FRAME_HEADERS, 'Content-Type': file.contentType })
+    res.set({ ...getFrameHeaders({ allowIframe: global.ServerSettings.allowIframe }), 'Content-Type': file.contentType })
     // The path is checked: it is in the plugin's "ui" folder. Its parent folders may have names starting with "."
     res.sendFile(file.path, { dotfiles: 'allow' }, (error) => {
       if (error && !res.headersSent) res.sendStatus(404)

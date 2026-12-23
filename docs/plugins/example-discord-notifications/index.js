@@ -60,6 +60,17 @@ function clip(text, maxLength) {
 }
 
 /**
+ * Titles and names come from file tags and podcast feeds. Without this, someone who can add a book or runs a feed
+ * could write "[Log in again](https://…)" in one, and Discord would show it as a link from this server.
+ *
+ * @param {string} text
+ * @returns {string} the text with Discord's formatting characters escaped
+ */
+function escapeMarkdown(text) {
+  return text.replace(/[\\*_~`|<>[\]()]/g, '\\$&')
+}
+
+/**
  * @param {Config} config
  * @param {string} libraryItemId
  * @returns {string|undefined} a link to the item page, if the server address is set
@@ -90,14 +101,14 @@ function itemEmbed(config, libraryItem, heading) {
   const lines = heading ? [heading] : []
   if (libraryItem.mediaType === 'book') {
     const { metadata } = libraryItem.media
-    if (metadata.authors.length) lines.push(`by ${metadata.authors.map((author) => author.name).join(', ')}`)
-    if (metadata.narrators.length) lines.push(`Narrated by ${metadata.narrators.join(', ')}`)
-    for (const series of metadata.series) lines.push(series.sequence ? `${series.name} #${series.sequence}` : series.name)
+    if (metadata.authors.length) lines.push(`by ${escapeMarkdown(metadata.authors.map((author) => author.name).join(', '))}`)
+    if (metadata.narrators.length) lines.push(`Narrated by ${escapeMarkdown(metadata.narrators.join(', '))}`)
+    for (const series of metadata.series) lines.push(escapeMarkdown(series.sequence ? `${series.name} #${series.sequence}` : series.name))
   } else if (libraryItem.media.metadata.author) {
-    lines.push(`by ${libraryItem.media.metadata.author}`)
+    lines.push(`by ${escapeMarkdown(libraryItem.media.metadata.author)}`)
   }
   return {
-    title: clip(libraryItem.media.metadata.title || 'Untitled', 256),
+    title: clip(escapeMarkdown(libraryItem.media.metadata.title || 'Untitled'), 256),
     description: clip(lines.join('\n'), 2000),
     url: itemUrl(config, libraryItem.id),
     color: COLOR
@@ -193,8 +204,8 @@ function onEpisodeDownloaded(context, { podcastEpisode }) {
   const { libraryItem } = podcastEpisode
   if (!config.notifyEpisodes || !isLibraryIncluded(config, libraryItem.libraryId)) return
   addToBatch(context, {
-    title: clip(podcastEpisode.title || 'New episode', 256),
-    description: clip(`New episode of ${libraryItem.media.metadata.title || 'a podcast'}`, 2000),
+    title: clip(escapeMarkdown(podcastEpisode.title || 'New episode'), 256),
+    description: clip(`New episode of ${escapeMarkdown(libraryItem.media.metadata.title || 'a podcast')}`, 2000),
     url: itemUrl(config, libraryItem.id),
     color: COLOR
   })
@@ -215,10 +226,11 @@ async function onFinished(context, { mediaProgress }) {
 
   const libraryItem = await context.libraryItems.get(mediaProgress.libraryItemId)
   if (!libraryItem || !isLibraryIncluded(config, libraryItem.libraryId)) return
-  let embed = itemEmbed(config, libraryItem, `${entry.user.username} finished this book`)
+  const username = escapeMarkdown(entry.user.username)
+  let embed = itemEmbed(config, libraryItem, `${username} finished this book`)
   if (libraryItem.mediaType === 'podcast') {
     const episode = libraryItem.media.episodes.find((e) => e.id === mediaProgress.episodeId)
-    embed = { ...itemEmbed(config, libraryItem), title: clip(episode?.title || 'An episode', 256), description: `${entry.user.username} finished an episode of ${clip(libraryItem.media.metadata.title, 200)}` }
+    embed = { ...itemEmbed(config, libraryItem), title: clip(escapeMarkdown(episode?.title || 'An episode'), 256), description: `${username} finished an episode of ${escapeMarkdown(clip(libraryItem.media.metadata.title || 'a podcast', 200))}` }
   }
   try {
     await postMessage(context, { embeds: [embed] })
@@ -256,8 +268,9 @@ module.exports.onAction = async (context, actionName, target, data) => {
   if (actionName !== 'share' || !context.libraryItem) return { error: `Unknown action "${actionName}"` }
   const config = context.getConfig()
   const comment = typeof data.comment === 'string' ? data.comment.trim() : ''
+  const username = escapeMarkdown(context.user.username)
   try {
-    await postMessage(context, { content: clip(comment ? `${context.user.username}: ${comment}` : `${context.user.username} shared:`, 2000), embeds: [itemEmbed(config, context.libraryItem)] }, context.signal)
+    await postMessage(context, { content: clip(comment ? `${username}: ${comment}` : `${username} shared:`, 2000), embeds: [itemEmbed(config, context.libraryItem)] }, context.signal)
   } catch (error) {
     return { error: `Could not post to Discord: ${error.message}` }
   }
