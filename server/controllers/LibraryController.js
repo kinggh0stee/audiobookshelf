@@ -9,6 +9,8 @@ const libraryItemsBookFilters = require('../utils/queries/libraryItemsBookFilter
 const libraryItemFilters = require('../utils/queries/libraryItemFilters')
 const seriesFilters = require('../utils/queries/seriesFilters')
 const fileUtils = require('../utils/fileUtils')
+const uploadPath = require('../utils/uploadPath')
+const PluginManager = require('../managers/PluginManager')
 const { createNewSortInstance } = require('../libs/fastSort')
 const naturalSort = createNewSortInstance({
   comparer: new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare
@@ -19,7 +21,6 @@ const Scanner = require('../scanner/Scanner')
 const Database = require('../Database')
 const Watcher = require('../Watcher')
 const RssFeedManager = require('../managers/RssFeedManager')
-const PluginManager = require('../managers/PluginManager')
 
 const libraryFilters = require('../utils/queries/libraryFilters')
 const libraryItemsPodcastFilters = require('../utils/queries/libraryItemsPodcastFilters')
@@ -141,6 +142,12 @@ class LibraryController {
       return f
     })
     for (const folder of newLibraryPayload.libraryFolders) {
+      // While plugins are enabled, a library folder must not overlap the config, metadata or plugins
+      // folder: plugin code and the database live there, and library-file serving would expose them.
+      if (PluginManager.enabled && (await uploadPath.isProtectedServerFolder(folder.path))) {
+        Logger.error(`[LibraryController] Refused library folder inside a protected server folder "${folder.path}"`)
+        return res.status(400).send(uploadPath.PROTECTED_LIBRARY_FOLDER_MESSAGE)
+      }
       try {
         // Create folder if it doesn't exist
         await fs.ensureDir(folder.path)
@@ -400,6 +407,10 @@ class LibraryController {
         return f
       })
       for (const path of newFolderPaths) {
+        if (PluginManager.enabled && (await uploadPath.isProtectedServerFolder(path))) {
+          Logger.error(`[LibraryController] Refused library folder inside a protected server folder "${path}"`)
+          return res.status(400).send(uploadPath.PROTECTED_LIBRARY_FOLDER_MESSAGE)
+        }
         const pathExists = await fs.pathExists(path)
         if (!pathExists) {
           const success = await fs
