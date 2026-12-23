@@ -1,6 +1,7 @@
 const Path = require('path')
 const crypto = require('crypto')
 const fs = require('../libs/fsExtra')
+const { isSameOrSubPath } = require('./fileUtils')
 
 /** A plugin folder with more files than this cannot be approved */
 const HASH_MAX_FILES = 20000
@@ -50,7 +51,8 @@ async function hashPluginFolder(folderPath, options = {}) {
  * @param {Object} [options]
  * @param {number} [options.maxFiles]
  * @param {number} [options.maxBytes]
- * @returns {Promise<{ hash: string, contentHash: string, hasSignatureFile: boolean }>} hex hashes
+ * @returns {Promise<{ hash: string, contentHash: string, hasSignatureFile: boolean, outsideLink: string|null }>} hex hashes,
+ * and the relative path of the first symlink that leads out of the plugin folder
  * @throws when the folder has too many files, is too big or cannot be read
  */
 async function hashPluginFolderWithContent(folderPath, { maxFiles = HASH_MAX_FILES, maxBytes = HASH_MAX_BYTES } = {}) {
@@ -59,14 +61,19 @@ async function hashPluginFolderWithContent(folderPath, { maxFiles = HASH_MAX_FIL
   let totalBytes = 0
   /** Real paths of the folders on the current branch, to stop symlink loops */
   const ancestors = new Set()
+  const rootRealPath = await fs.realpath(folderPath)
+  /** @type {string|null} */
+  let outsideLink = null
 
   /**
    * @param {string} dirPath
    * @param {string} relDir posix path relative to the plugin folder
+   * @param {boolean} inGit in a ".git" folder: only look for symlinks, because git changes these files all the time
    */
-  const walk = async (dirPath, relDir) => {
+  const walk = async (dirPath, relDir, inGit = false) => {
     const realDirPath = await fs.realpath(dirPath)
     if (ancestors.has(realDirPath)) {
+      if (inGit) return
       throw new Error(`Symlink loop at "${relDir}"`)
     }
     ancestors.add(realDirPath)
@@ -75,11 +82,17 @@ async function hashPluginFolderWithContent(folderPath, { maxFiles = HASH_MAX_FIL
     for (const name of names) {
       const absPath = Path.join(dirPath, name)
       const relPath = relDir ? `${relDir}/${name}` : name
-      const stat = await fs.stat(absPath)
-      if (stat.isDirectory()) {
-        if (name === '.git') continue
-        await walk(absPath, relPath)
-      } else if (stat.isFile()) {
+      if (!outsideLink && (await fs.lstat(absPath)).isSymbolicLink()) {
+        const realPath = await fs.realpath(absPath).catch(() => null)
+        if (!realPath || !isSameOrSubPath(rootRealPath, realPath)) outsideLink = relPath
+      }
+      const stat = await fs.stat(absPath).catch((error) => {
+        if (inGit) return null
+        throw error
+      })
+      if (stat?.isDirectory()) {
+        await walk(absPath, relPath, inGit || name === '.git')
+      } else if (stat?.isFile() && !inGit) {
         files.push({ relPath, absPath })
         totalBytes += stat.size
         if (files.length > maxFiles) throw new Error(`The plugin folder has more than ${maxFiles} files`)
@@ -100,7 +113,7 @@ async function hashPluginFolderWithContent(folderPath, { maxFiles = HASH_MAX_FIL
     if (file.relPath === SIGNATURE_FILENAME) hasSignatureFile = true
     else contentHash.update(line)
   }
-  return { hash: folderHash.digest('hex'), contentHash: contentHash.digest('hex'), hasSignatureFile }
+  return { hash: folderHash.digest('hex'), contentHash: contentHash.digest('hex'), hasSignatureFile, outsideLink }
 }
 
 /**

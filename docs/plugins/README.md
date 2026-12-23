@@ -827,7 +827,7 @@ version: <the manifest version>
 files: <hash of the plugin files>
 ```
 
-The hash of the plugin files is the sha256 of one line per file, `<path>\0<sha256 of the file>\n`, for every file except `signature.json` at the top, sorted by path. Paths are relative to the plugin folder and use `/`; symlinks are followed and `.git` folders are skipped. `signature.json` is `{ "version": 1, "publicKey": "<base64>", "signature": "<base64>" }`: the raw 32-byte Ed25519 public key and the Ed25519 signature.
+The hash of the plugin files is the sha256 of one line per file, `<path>\0<sha256 of the file>\n`, for every file except `signature.json` at the top, sorted by path. Paths are relative to the plugin folder and use `/`; symlinks are followed and `.git` folders are skipped. (A plugin that runs in its own process cannot have symlinks that lead out of its folder, except in the development plugins folder.) `signature.json` is `{ "version": 1, "publicKey": "<base64>", "signature": "<base64>" }`: the raw 32-byte Ed25519 public key and the Ed25519 signature.
 
 Signing with a new key: plugins installed with the old key refuse updates signed with the new one, unless their server trusts the new key. Sign the last release with the old key, and ask people to add the new key to their trusted keys, or keep signing with the old key.
 

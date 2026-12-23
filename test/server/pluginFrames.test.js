@@ -6,6 +6,7 @@ const Path = require('path')
 const fs = require('fs/promises')
 const http = require('http')
 const express = require('express')
+const { symlinkFile, symlinkFolder } = require('./symlinkTestUtils')
 
 const Database = require('../../server/Database')
 const Logger = require('../../server/Logger')
@@ -102,6 +103,8 @@ describe('Plugin HTML pages', () => {
     let tempDir
     /** @type {string} */
     let pluginPath
+    /** @type {boolean} */
+    let hasLink
 
     beforeEach(async () => {
       tempDir = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-plugin-frames-'))
@@ -112,7 +115,7 @@ describe('Plugin HTML pages', () => {
       await fs.writeFile(Path.join(pluginPath, 'ui', 'tool.exe'), 'binary')
       await fs.writeFile(Path.join(pluginPath, 'index.js'), 'module.exports = {}')
       await fs.writeFile(Path.join(tempDir, 'secret.html'), 'secret')
-      await fs.symlink(Path.join(tempDir, 'secret.html'), Path.join(pluginPath, 'ui', 'link.html'))
+      hasLink = await symlinkFile(Path.join(tempDir, 'secret.html'), Path.join(pluginPath, 'ui', 'link.html'))
     })
 
     afterEach(async () => {
@@ -124,10 +127,26 @@ describe('Plugin HTML pages', () => {
       expect((await resolveUiFile(pluginPath, 'nested/app.js')).contentType).to.equal('text/javascript; charset=utf-8')
     })
 
-    it('should not find files outside the "ui" folder, through symlinks, folders, or of other types', async () => {
-      for (const filePath of ['../index.js', 'nested/../../index.js', '%2e%2e/index.js', 'link.html', 'nested', 'tool.exe', 'missing.html', '', null]) {
+    it('should not find files outside the "ui" folder, folders, or files of other types', async () => {
+      for (const filePath of ['../index.js', 'nested/../../index.js', '%2e%2e/index.js', 'nested', 'tool.exe', 'missing.html', '', null]) {
         expect(await resolveUiFile(pluginPath, filePath), String(filePath)).to.be.null
       }
+    })
+
+    it('should not find files through symlinks', async function () {
+      if (!hasLink) this.skip()
+      expect(await resolveUiFile(pluginPath, 'link.html')).to.be.null
+    })
+
+    it('should not find files when the "ui" folder is a symlink out of the plugin folder, unlike when the plugin folder is one', async () => {
+      const linkedPlugin = Path.join(tempDir, 'linked')
+      await symlinkFolder(pluginPath, linkedPlugin)
+      expect(await resolveUiFile(linkedPlugin, 'chart.html')).to.not.be.null
+
+      const outside = Path.join(tempDir, 'outside')
+      await fs.rename(Path.join(pluginPath, 'ui'), outside)
+      await symlinkFolder(outside, Path.join(pluginPath, 'ui'))
+      expect(await resolveUiFile(pluginPath, 'chart.html')).to.be.null
     })
 
     it('should find the files the server adds to frames, and nothing else under "_abs/"', async () => {

@@ -4,6 +4,7 @@ const sinon = require('sinon')
 const os = require('os')
 const Path = require('path')
 const fs = require('fs/promises')
+const { symlinkFolder } = require('../symlinkTestUtils')
 
 const Database = require('../../../server/Database')
 const Logger = require('../../../server/Logger')
@@ -110,6 +111,38 @@ describe('Limits of plugins in their own process', function () {
       expect(userData.storage.list).to.have.length(40)
     })
   }
+
+  it('should not start when a symlink leads out of the plugin folder, because the plugin could read what it leads to', async () => {
+    const outside = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-plugin-limits-outside-'))
+    const dir = Path.join(pluginsPath, 'limits')
+    const readSecret = (folder) => `return { message: require('fs').readFileSync(${JSON.stringify(Path.join(dir, folder, 'secret.txt'))}, 'utf8') }`
+    try {
+      await fs.writeFile(Path.join(outside, 'secret.txt'), 'secret')
+      for (const folder of ['data', '.git']) {
+        await Database.pluginModel.destroy({ where: {} })
+        await fs.rm(dir, { recursive: true, force: true })
+        await fs.mkdir(dir)
+        if (folder === '.git') {
+          // Files of git are not part of the hash, but the plugin can read them
+          await fs.mkdir(Path.join(dir, '.git'))
+          await symlinkFolder(outside, Path.join(dir, '.git', 'data'))
+        } else await symlinkFolder(outside, Path.join(dir, 'data'))
+        const plugin = await startPlugin(readSecret(folder === '.git' ? '.git/data' : 'data'))
+        expect(plugin.status, folder).to.equal('failed')
+        expect(plugin.error, folder).to.match(/"(\.git\/)?data" is a symlink to outside the plugin folder/)
+      }
+
+      // Links in the folder are fine, like the ones npm makes
+      await Database.pluginModel.destroy({ where: {} })
+      await fs.rm(dir, { recursive: true, force: true })
+      await fs.mkdir(Path.join(dir, 'real'), { recursive: true })
+      await fs.writeFile(Path.join(dir, 'real', 'secret.txt'), 'own file')
+      await symlinkFolder(Path.join(dir, 'real'), Path.join(dir, 'data'))
+      expect(await run(await startPlugin(readSecret('data')))).to.deep.include({ success: true, message: 'own file' })
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true })
+    }
+  })
 
   describe('without the permission model, as in a single-file executable', () => {
     beforeEach(() => {
