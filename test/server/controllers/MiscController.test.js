@@ -8,6 +8,8 @@ const fsExtra = require('../../../server/libs/fsExtra')
 const { symlinkFolder } = require('../symlinkTestUtils')
 
 const Database = require('../../../server/Database')
+const PluginManager = require('../../../server/managers/PluginManager')
+const ServerSettings = require('../../../server/objects/settings/ServerSettings')
 const MiscController = require('../../../server/controllers/MiscController')
 const FileSystemController = require('../../../server/controllers/FileSystemController')
 const Logger = require('../../../server/Logger')
@@ -1328,5 +1330,51 @@ describe('upload path collisions', () => {
       expect(res.statusCode).to.equal(200)
       expect(await pathExists(Path.join(global.MetadataPath, 'plugins-old', 'uploaded', 'index.js'))).to.equal(true)
     })
+  })
+})
+
+describe('MiscController updateServerSettings', () => {
+  let settings
+  let previousMetadataPath
+
+  beforeEach(() => {
+    previousMetadataPath = global.MetadataPath
+    global.MetadataPath = '/metadata'
+    settings = new ServerSettings({ allowedOrigins: ['https://a.example'], allowIframe: false })
+    sinon.stub(Database, 'serverSettings').value(settings)
+    sinon.stub(Database, 'updateServerSettings').resolves()
+    sinon.stub(Logger, 'warn')
+  })
+
+  afterEach(() => {
+    global.MetadataPath = previousMetadataPath
+    sinon.restore()
+  })
+
+  async function update(user, body) {
+    const res = { statusCode: 200, status: (code) => ((res.statusCode = code), res), send: () => res, json: () => res, sendStatus: (code) => ((res.statusCode = code), res) }
+    await MiscController.updateServerSettings({ user: { username: 'user', isAdminOrUp: true, ...user }, body }, res)
+    return res.statusCode
+  }
+
+  it('should only let the root user change what other sites can do while plugins are on', async () => {
+    sinon.stub(PluginManager, 'enabled').value(true)
+    expect(await update({ isRoot: false }, { allowedOrigins: ['https://b.example'] })).to.equal(403)
+    expect(await update({ isRoot: false }, { allowIframe: true, scannerParseSubtitle: true })).to.equal(403)
+    expect(settings.allowedOrigins).to.deep.equal(['https://a.example'])
+    expect(settings.scannerParseSubtitle).to.not.equal(true)
+
+    // Clients can send settings that stay the same
+    expect(await update({ isRoot: false }, { allowedOrigins: ['https://a.example'], allowIframe: false, scannerParseSubtitle: true })).to.equal(200)
+    expect(settings.scannerParseSubtitle).to.equal(true)
+
+    expect(await update({ isRoot: true }, { allowedOrigins: ['https://b.example'], allowIframe: true })).to.equal(200)
+    expect(settings.allowedOrigins).to.deep.equal(['https://b.example'])
+  })
+
+  it('should let admins change them while plugins are off', async () => {
+    sinon.stub(PluginManager, 'enabled').value(false)
+    expect(await update({ isRoot: false }, { allowedOrigins: ['https://b.example'], allowIframe: true })).to.equal(200)
+    expect(settings.allowIframe).to.equal(true)
   })
 })

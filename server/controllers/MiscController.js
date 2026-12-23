@@ -205,6 +205,14 @@ class MiscController {
       return res.status(400).send('allowedOrigins must be an array')
     }
 
+    // Pages from these origins, or around the web client, can act as the user who has them open. While plugins
+    // are on, the root user decides what code runs on the server, so an admin must not choose them.
+    const rootOnlyChange = PluginManager.enabled && !req.user.isRoot && ['allowedOrigins', 'allowIframe'].find((key) => key in filteredUpdate && JSON.stringify(filteredUpdate[key]) !== JSON.stringify(Database.serverSettings[key]))
+    if (rootOnlyChange) {
+      Logger.warn(`[MiscController] User "${req.user.username}" cannot change ${rootOnlyChange} while plugins are on`)
+      return res.status(403).send('Only the root user can change the allowed origins and iframe settings while plugins are on')
+    }
+
     const madeUpdates = Database.serverSettings.update(filteredUpdate)
     if (madeUpdates) {
       await Database.updateServerSettings()
