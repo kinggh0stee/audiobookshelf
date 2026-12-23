@@ -120,7 +120,7 @@ For the same reason, while plugins are on:
 
 None of this applies while plugins are off, so an admin could have used it before you turned plugins on. If your server has admins you do not fully trust, check the users and the authentication settings first.
 
-A restore keeps which plugins are approved and enabled, where they were installed from, the keys they were signed with, the list of plugin repositories and the signing settings, as they were before the restore. Plugin settings and stored data come from the backup. A plugin that was not in the database before the restore needs approval again. After the restore, all plugins are stopped and started again.
+A restore keeps which plugins are approved and enabled, where they were installed from, the keys they were signed with, the list of plugin repositories and the signing settings, as they were before the restore. Plugin settings and stored data come from the backup. A plugin that was installed after the backup was made keeps running, but starts with its default settings and no stored data. A plugin that was not in the database before the restore needs approval again. All plugins are stopped during the restore and started again after it, also when it fails.
 
 ### Development plugins folder
 

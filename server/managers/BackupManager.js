@@ -223,6 +223,19 @@ class BackupManager {
       return res.status(500).send('Failed to read the current database')
     }
 
+    // Plugins use the database and change its models, so they start again after the restore, or when it fails
+    return PluginManager.whileStopped(() => this.applyBackup(apiCacheManager, zip, pluginState, res))
+  }
+
+  /**
+   * Replace the database and the cached images with the ones in a backup
+   *
+   * @param {import('./ApiCacheManager')} apiCacheManager
+   * @param {Object} zip the open backup file
+   * @param {import('../utils/pluginBackupState').PluginBackupState} pluginState
+   * @param {import('express').Response} res
+   */
+  async applyBackup(apiCacheManager, zip, pluginState, res) {
     await Database.disconnect()
 
     const dbPath = Path.join(global.ConfigPath, 'absdatabase.sqlite')
@@ -269,10 +282,8 @@ class BackupManager {
     // Reset api cache, set hooks again
     await apiCacheManager.reset()
 
-    // Keep plugin approvals and repositories as they were, then start plugins again:
-    // their records changed, and reconnecting removed model hooks they added
+    // Keep plugin approvals and repositories as they were
     await restorePluginBackupState(pluginState)
-    await PluginManager.reloadAll()
 
     // Clear metadata cache
     await CacheManager.purgeAll()
