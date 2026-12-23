@@ -9,6 +9,9 @@ const RssFeedManager = require('../managers/RssFeedManager')
 const STORAGE_MAX_LENGTH = 1024 * 1024
 const STORAGE_KEY_MAX_LENGTH = 200
 
+/** Plugins that were told that they still run after they were stopped */
+const stoppedRuns = new WeakSet()
+
 const isPlainObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value)
 
 /**
@@ -149,18 +152,21 @@ function createStorageApi({ read, update }) {
  * @param {PluginEntry} entry
  * @param {string} userId
  * @param {Object|null|undefined} storage the user's storage as saved, if loaded
+ * @param {() => boolean} isStopped the plugin stopped since it got this storage
  * @returns {PluginStorageApi}
  */
-function createUserStorageApi(manager, entry, userId, storage) {
+function createUserStorageApi(manager, entry, userId, storage, isStopped) {
   let snapshot = isPlainObject(storage) ? storage : {}
   return createStorageApi({
     read: () => snapshot,
-    update: (fn) =>
-      manager.updateUserData(entry, userId, (userData) => {
+    update: async (fn) => {
+      if (isStopped()) return
+      return manager.updateUserData(entry, userId, (userData) => {
         snapshot = fn(isPlainObject(userData.storage) ? userData.storage : {})
         userData.storage = snapshot
         userData.changed('storage', true)
       })
+    }
   })
 }
 
@@ -178,11 +184,29 @@ function toPlainUser(user) {
  *
  * @param {import('../managers/PluginManager')} manager
  * @param {PluginEntry} entry
- * @param {Object} [extra] hook specific properties (e.g. user and libraryItem for onAction)
+ * @param {Object} [extra] hook specific properties (e.g. user and libraryItem for onAction). `userStorage`, as
+ * { userId, storage }, becomes the storage API.
  * @returns {PluginApiV1}
  */
 function createPluginApiV1(manager, entry, extra = {}) {
   const { manifest } = entry
+  const { runId } = entry
+
+  /**
+   * Code of a plugin inside the server goes on after it was stopped, for example a timer that it did not clear.
+   * Its writes would replace what the new version of the plugin stored, so they are left out. They do not throw,
+   * because an error in a timer stops the server.
+   *
+   * @returns {boolean}
+   */
+  const isStopped = () => {
+    if (entry.runId === runId) return false
+    if (!stoppedRuns.has(entry)) {
+      stoppedRuns.add(entry)
+      manager.logPlugin(entry, 'warn', `Plugin "${manifest.name}" still ran code after it was stopped. What it stores is not saved. Stop its timers and other work in "shutdown", or restart the server.`)
+    }
+    return true
+  }
 
   const getStorage = () => (isPlainObject(entry.instance?.extraData) ? entry.instance.extraData : {})
 
@@ -204,17 +228,19 @@ function createPluginApiV1(manager, entry, extra = {}) {
     },
     events: {
       names: manager.eventNames,
-      on: (name, handler) => manager.subscribe(entry, name, handler)
+      on: (name, handler) => (isStopped() ? () => {} : manager.subscribe(entry, name, handler))
     },
     storage: createStorageApi({
       read: getStorage,
-      update: (fn) =>
-        enqueue(manager.storageQueues, `plugin:${manifest.id}`, async () => {
+      update: async (fn) => {
+        if (isStopped()) return
+        return enqueue(manager.storageQueues, `plugin:${manifest.id}`, async () => {
           if (!entry.instance) throw new Error('Plugin has no database record')
           entry.instance.extraData = fn(getStorage())
           entry.instance.changed('extraData', true)
           await entry.instance.save()
         })
+      }
     }),
     getConfig: () => structuredClone(isPlainObject(entry.instance?.config) ? entry.instance.config : {}),
     libraryItems: {
@@ -240,7 +266,7 @@ function createPluginApiV1(manager, entry, extra = {}) {
           throw new Error(`User "${userId}" not found`)
         }
         const userData = await manager.getUserData(entry, userId)
-        return createUserStorageApi(manager, entry, userId, userData?.storage)
+        return createUserStorageApi(manager, entry, userId, userData?.storage, isStopped)
       }
     },
     internals: {
@@ -252,14 +278,14 @@ function createPluginApiV1(manager, entry, extra = {}) {
       RssFeedManager,
       PodcastManager: manager.podcastManager
     },
-    ...extra
+    ...extra,
+    ...(isPlainObject(extra.userStorage) ? { userStorage: createUserStorageApi(manager, entry, extra.userStorage.userId, extra.userStorage.storage, isStopped) } : {})
   }
 }
 
 module.exports = {
   STORAGE_MAX_LENGTH,
   createPluginApiV1,
-  createUserStorageApi,
   enqueue,
   toPlainUser
 }
