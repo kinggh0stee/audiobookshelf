@@ -707,15 +707,31 @@ class PluginManager {
 
   /**
    * Read the plugin folders again and start the plugins that are approved and enabled.
-   * Used after a backup is restored, and by the root user to pick up plugins copied into the plugins folder.
+   * Used by the root user to pick up plugins copied into the plugins folder.
    */
   reloadAll() {
+    return this.whileStopped(async () => {})
+  }
+
+  /**
+   * Stop all plugins, run `fn`, then read the plugin folders again and start the plugins that are approved and
+   * enabled, also when `fn` fails. No plugin is started, stopped or installed meanwhile.
+   *
+   * @template T
+   * @param {() => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  whileStopped(fn) {
+    if (!this.enabled) return fn()
     return this.runExclusive(async () => {
-      if (!this.enabled) return
       await this.stopAll()
-      this.plugins = []
-      await this.loadAll()
-      this.notifyPluginsChanged()
+      try {
+        return await fn()
+      } finally {
+        this.plugins = []
+        await this.loadAll()
+        this.notifyPluginsChanged()
+      }
     })
   }
 
