@@ -43,6 +43,10 @@
  * @property {string} title
  * @property {number} progress from 0 to 1
  * @property {string|null} error why sending failed
+ *
+ * @typedef QueuedUpdate an update that could not be sent
+ * @property {string} endpointUrl the address it was meant for
+ * @property {{ id: string, user: { id: string } } & Object<string, any>} update
  */
 
 const crypto = require('crypto')
@@ -55,6 +59,8 @@ const REQUEST_TIMEOUT_MS = 15 * 1000
 
 /** @type {Map<string, number>} when progress of a user for a book or episode was last handled */
 const lastHandled = new Map()
+/** Old entries of lastHandled are removed when it has more than this */
+const MAX_LAST_HANDLED = 1000
 
 /**
  * The book or episode of a progress update
@@ -100,7 +106,7 @@ async function send(context, update, signal) {
  */
 async function addToHistory(context, userId, entry) {
   const storage = await context.users.storage(userId)
-  await storage.set('history', [entry, ...(storage.get('history') || [])].slice(0, MAX_HISTORY))
+  await storage.update('history', (history = []) => [entry, ...history].slice(0, MAX_HISTORY))
 }
 
 /**
@@ -113,9 +119,13 @@ async function handleProgress(context, event, mediaProgress) {
   if (event === 'progress' && mediaProgress.isFinished) return
   const key = `${mediaProgress.userId}:${mediaProgress.mediaItemId}`
   const now = Date.now()
-  const minIntervalMs = (context.getConfig().minIntervalMinutes || 5) * 60 * 1000
+  const { minIntervalMinutes, endpointUrl } = context.getConfig()
+  const minIntervalMs = (minIntervalMinutes || 5) * 60 * 1000
   if (event === 'progress' && now - (lastHandled.get(key) || 0) < minIntervalMs) return
   lastHandled.set(key, now)
+  if (lastHandled.size > MAX_LAST_HANDLED) {
+    for (const [oldKey, time] of lastHandled) if (now - time >= minIntervalMs) lastHandled.delete(oldKey)
+  }
   if (!mediaProgress.libraryItemId) return
 
   // Users who saved their settings, with the settings. Users who never did have not turned it on.
@@ -146,7 +156,8 @@ async function handleProgress(context, event, mediaProgress) {
     await send(context, update)
   } catch (error) {
     context.log.warn(`Could not send progress of "${entry.user.username}": ${error.message}. It is sent again later.`)
-    await context.storage.set('queue', [...(context.storage.get('queue') || []), update].slice(-MAX_QUEUE))
+    // Not get and then set: when the service is down, the updates of several users fail at the same time
+    await context.storage.update('queue', (queue = []) => [...queue, { endpointUrl, update }].slice(-MAX_QUEUE))
     historyEntry.error = error.message
   }
   await addToHistory(context, entry.user.id, historyEntry)
@@ -159,32 +170,38 @@ module.exports.init = async (context) => {
 }
 
 /**
- * Send the updates that failed again, oldest first
+ * Send the updates that failed again, oldest first. Updates of users who turned syncing off since, and updates
+ * for another address than the one in the settings now, are not sent any more.
  *
  * @type {Hooks['onJob']}
  */
 module.exports.onJob = async (context, jobName) => {
   if (jobName !== 'retry') return { error: `Unknown job "${jobName}"` }
+  /** @type {QueuedUpdate[]} */
   const queue = context.storage.get('queue') || []
   if (!queue.length) return { message: 'Nothing to send' }
 
-  const sentIds = new Set()
-  for (const update of queue) {
+  let sent = 0
+  const doneIds = new Set()
+  for (const { endpointUrl, update } of queue) {
     if (context.signal.aborted) break
-    try {
-      await send(context, update, context.signal)
-      sentIds.add(update.id)
-    } catch (error) {
-      context.log.warn(`Could not send an update again: ${error.message}`)
-      break
+    const userConfig = await context.users.getConfig(update.user.id)
+    if (userConfig?.syncProgress && endpointUrl === context.getConfig().endpointUrl) {
+      try {
+        await send(context, update, context.signal)
+        sent++
+      } catch (error) {
+        context.log.warn(`Could not send an update again: ${error.message}`)
+        break
+      }
     }
+    doneIds.add(update.id)
   }
   // Updates that failed while the job ran were added to the queue: keep them
-  await context.storage.set(
-    'queue',
-    (context.storage.get('queue') || []).filter((update) => !sentIds.has(update.id))
-  )
-  return sentIds.size === queue.length ? { message: `Sent ${queue.length} update(s)` } : { error: `Sent ${sentIds.size} of ${queue.length} update(s). The rest are sent next time.` }
+  await context.storage.update('queue', (/** @type {QueuedUpdate[]} */ latest = []) => latest.filter(({ update }) => !doneIds.has(update.id)))
+  const dropped = doneIds.size - sent
+  const result = `Sent ${sent} of ${queue.length} update(s)${dropped ? `, removed ${dropped} that should not be sent any more` : ''}`
+  return doneIds.size === queue.length ? { message: result } : { error: `${result}. The rest are sent next time.` }
 }
 
 /**

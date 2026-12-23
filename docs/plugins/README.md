@@ -497,11 +497,7 @@ module.exports.onPage = async (context, pageName, request) => {
 
 module.exports.onPageAction = async (context, pageName, actionName, data) => {
   if (actionName === 'resolve') {
-    const reports = context.storage.get('reports') || []
-    await context.storage.set(
-      'reports',
-      reports.filter((r) => r.id !== data.rowId)
-    )
+    await context.storage.update('reports', (reports = []) => reports.filter((r) => r.id !== data.rowId))
     return { message: 'Report resolved' }
   }
   if (actionName === 'resolveAll') {
@@ -720,6 +716,7 @@ Plugins with `"apiVersion": 1` in their manifest get this `context` in every hoo
 | `events.names`                                                            | The names of all server events                                                                                                                                                                               |
 | `storage.get(key)`                                                        | A copy of the stored value, or `undefined`                                                                                                                                                                   |
 | `storage.set(key, value)`                                                 | Store a JSON value (string, number, boolean, null, array or object). Returns a promise. `undefined` deletes the key.                                                                                         |
+| `storage.update(key, fn)`                                                 | Store what `fn(value)` returns, where `value` is the stored value, with no other write in between. `fn` cannot be async. Use it when the new value depends on the old one.                                   |
 | `storage.delete(key)`, `storage.getAll()`                                 | Delete a key; get a copy of all stored values                                                                                                                                                                |
 | `getConfig()`                                                             | A copy of the saved settings, passwords included                                                                                                                                                             |
 | `libraryItems.get(id)`                                                    | The library item as the API returns it, or `null`. Needs the `libraryItems` permission.                                                                                                                      |
@@ -733,7 +730,7 @@ Plugins with `"apiVersion": 1` in their manifest get this `context` in every hoo
 | `libraryItem`, `episode`, `library`, `series`, `libraryItemIds`, `author` | In `onAction` and `onPanel`: what the extension is used on, see the [targets](#extensions)                                                                                                                   |
 | `internals`                                                               | Only with the `fullAccess` permission: `{ Logger, Database, SocketAuthority, TaskManager, ShareManager, RssFeedManager, PodcastManager }`. Server internals: **not** stable, they can change in any release. |
 
-Storage is kept in the database with the plugin's settings, and survives updates and reinstalls. Keys are strings of 1 to 200 characters, and all stored values together can be at most 1,048,576 characters of JSON, for the plugin and for each user. Writes are saved one after another, in the order they were made.
+Storage is kept in the database with the plugin's settings, and survives updates and reinstalls. Keys are strings of 1 to 200 characters, and all stored values together can be at most 1,048,576 characters of JSON, for the plugin and for each user. Writes are saved one after another, in the order they were made. Until a write is saved, `get` returns the old value, and hooks and event handlers run at the same time. So `set('list', [...get('list'), item])` can lose items when two handlers do it at once: use `update('list', (list = []) => [...list, item])`.
 
 #### Server events
 

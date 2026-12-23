@@ -516,6 +516,10 @@ module.exports.onUserConfigSave = async (context, values) => ({ message: (contex
       expect(tester.getUserStorage('u9')).to.deep.equal({ a: { b: 1 } })
       expect(await (await context.users.storage('u9')).get('a')).to.deep.equal({ b: 1 })
       expect(await context.users.getConfig('u9')).to.deep.equal({ nickname: '' })
+      await context.storage.set('__proto__', { a: 1 })
+      expect(context.storage.getAll()).to.have.own.property('__proto__')
+      await context.storage.delete('__proto__')
+      expect(context.storage.getAll()).to.deep.equal({})
       expect(await context.users.getConfig('nobody')).to.equal(null)
       await expectRejection(context.users.storage('nobody'), 'User "nobody" not found')
       expect(context.plugin).to.include({ id: MANIFEST.id, name: 'Kit Test', version: '1.2.3', isDev: true, path: pluginDir })
@@ -523,6 +527,36 @@ module.exports.onUserConfigSave = async (context, values) => ({ message: (contex
       expect((await fs.stat(dataPath)).isDirectory()).to.equal(true)
       await tester.stop()
       expect(await fs.stat(dataPath).catch(() => null)).to.equal(null)
+    })
+
+    it('should show the lost writes that the server would have, and not lose any with update', async () => {
+      const tester = createPluginTester(pluginDir)
+      await tester.start()
+      const context = tester.createContext({ user: { id: 'u9', username: 'zed', type: 'guest' } })
+      for (const storage of [context.storage, context.userStorage, await context.users.storage('u9')]) {
+        const add = (item) => storage.set('list', [...(storage.get('list') || []), item])
+        const adding = Promise.all([add(1), add(2), add(3)])
+        expect(storage.get('list')).to.equal(undefined)
+        await adding
+        expect(storage.get('list')).to.deep.equal([3])
+
+        await Promise.all([4, 5, 6].map((item) => storage.update('list', (list = []) => [...list, item])))
+        expect(storage.get('list')).to.deep.equal([3, 4, 5, 6])
+        await expectRejection(
+          storage.update('list', async () => []),
+          'cannot be async'
+        )
+        await storage.update('list', () => undefined)
+        expect(storage.get('list')).to.equal(undefined)
+      }
+
+      // Each storage of a user is as it was when it was opened, until it writes
+      const other = await context.users.storage('u9')
+      await context.userStorage.set('a', 1)
+      expect(other.get('a')).to.equal(undefined)
+      await other.update('a', (a = 0) => a + 1)
+      expect(other.get('a')).to.equal(2)
+      await tester.stop()
     })
 
     /**
