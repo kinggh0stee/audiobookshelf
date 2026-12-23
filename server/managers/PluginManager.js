@@ -11,6 +11,7 @@ const { validatePluginManifest, getDefaultFormValues, redactSecrets, EXTENSION_T
 const { hashPluginFolderWithContent, clearRequireCache } = require('../utils/pluginFiles')
 const { verifyPluginSignature, getKeyId } = require('../utils/pluginSignature')
 const { PluginError } = require('../utils/pluginError')
+const { redactUrlQuery } = require('../utils/pluginUrls')
 const { PluginHookError } = require('../utils/pluginProcess')
 const { PluginLogs, formatLogArgs } = require('../utils/pluginLogs')
 const { PAGE_BLOCK_TYPES } = require('../utils/pluginResults')
@@ -910,7 +911,8 @@ class PluginManager {
       wasApproved: !!instance?.approvedHash,
       isEnabled: !!instance?.isEnabled,
       hasRecord: !!instance,
-      source: instance?.source || null,
+      // The link of the repository can have an access token in it
+      source: instance?.source ? { ...instance.source, ...(instance.source.repositoryUrl ? { repositoryUrl: redactUrlQuery(instance.source.repositoryUrl) } : {}) } : null,
       manifest,
       config,
       secretsSet,
