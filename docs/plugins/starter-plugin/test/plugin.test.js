@@ -26,7 +26,8 @@ test('uses the greeting from the settings', async () => {
 
   const result = await tester.run('onAction', { user: alice, libraryItem }, 'sayHello', 'item.detail.actions', {})
   assert.match(result.message, /^Hi, alice!/)
-  assert.deepStrictEqual(tester.logs[0], { level: 'info', message: 'Starter Plugin v0.1.0 started' })
+  const { name, version } = tester.plugin.manifest
+  assert.deepStrictEqual(tester.logs[0], { level: 'info', message: `${name} v${version} started` })
 
   await tester.stop()
 })
