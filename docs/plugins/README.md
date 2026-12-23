@@ -98,7 +98,7 @@ The Installed tab shows where each plugin came from: the link, or the name of th
 
 - **Reload** stops a plugin, reads its files again and starts it. Use it after changing a plugin's files.
 - **Reload All** does the same for every plugin, and finds plugin folders that were added or removed.
-- **Disable** stops a plugin. It stays stopped until it is enabled again.
+- **Disable** stops a plugin. It stays stopped until it is enabled again, also when it is updated.
 - **Uninstall** stops a plugin and deletes its folder. Its settings and stored data are kept, so installing it again brings them back, unless you choose to delete them too.
 
 ### Backups
@@ -275,7 +275,7 @@ Hosts are checked when the plugin opens a connection, with `fetch`, `http`, `htt
 
 ## Writing a plugin
 
-The quickest start is a copy of the starter plugin, see [Tools for plugin authors](#tools-for-plugin-authors). These examples work and are tested:
+The quickest start is [`create-plugin.js`](#create-a-plugin), which copies the starter plugin and gives it its own `id`. A copy made by hand needs a new `id` too: a server runs only one plugin with the same `id`. These examples work and are tested:
 
 | Example                                                          | Shows                                                                                                                                                       |
 | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
