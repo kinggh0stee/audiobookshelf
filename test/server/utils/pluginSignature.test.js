@@ -137,7 +137,15 @@ describe('pluginSignature', () => {
 
     it('should refuse unsigned plugins when signatures are required', () => {
       expect(getSignatureRefusal(unsigned, { requireSignatures: true })).to.match(/must be signed/)
-      expect(getSignatureRefusal(signedA, { requireSignatures: true })).to.be.null
+    })
+
+    it('should only accept trusted keys and the key of the installed version when signatures are required', () => {
+      // Anyone can make a key, so being signed is not enough
+      expect(getSignatureRefusal(signedA, { requireSignatures: true })).to.match(new RegExp(`signed with key ${getKeyId(keyA)}, which is not trusted`))
+      expect(getSignatureRefusal(signedA, { requireSignatures: true, trustedKeys: [keyB] })).to.match(/not trusted/)
+      expect(getSignatureRefusal(signedA, { requireSignatures: true, expectedKey: keyA })).to.match(/not trusted/)
+      expect(getSignatureRefusal(signedA, { requireSignatures: true, trustedKeys: [keyB, keyA] })).to.be.null
+      expect(getSignatureRefusal(signedA, { requireSignatures: true, pinnedKey: keyA })).to.be.null
     })
 
     it('should keep a plugin signed with the key of the installed version, or a trusted key', () => {

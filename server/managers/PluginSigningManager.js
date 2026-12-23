@@ -15,7 +15,7 @@ const KEY_NAME_MAX_LENGTH = 100
  * @property {number} addedAt
  *
  * @typedef SigningSettings
- * @property {boolean} requireSignatures plugins must be signed to be installed or approved
+ * @property {boolean} requireSignatures plugins must be signed with a trusted key, or the key of their installed version, to be installed or approved
  * @property {TrustedKey[]} trustedKeys
  */
 
