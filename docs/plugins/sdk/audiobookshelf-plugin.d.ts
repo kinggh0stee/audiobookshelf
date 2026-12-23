@@ -465,6 +465,12 @@ export interface PluginStorage {
   getAll(): Record<string, any>
   /** Store a JSON value. undefined deletes the key. Keys are 1 to 200 characters, and all values together at most 1,048,576 characters of JSON. */
   set(key: string, value: unknown): Promise<void>
+  /**
+   * Set the value that `fn` makes from the stored value, with no other write to the key in between. Use it when the new
+   * value depends on the old one: `get` returns the old value until a `set` is saved, so hooks and event handlers that
+   * run at the same time overwrite each other with `get` and `set`. `fn` cannot be async. Returning undefined deletes the key.
+   */
+  update<T = any>(key: string, fn: (value: T | undefined) => T | undefined): Promise<void>
   delete(key: string): Promise<void>
 }
 

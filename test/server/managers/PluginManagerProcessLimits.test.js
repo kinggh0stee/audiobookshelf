@@ -76,6 +76,41 @@ describe('Limits of plugins in their own process', function () {
     expect(Logger.warn.calledWithMatch(sinon.match(/\d+ log line\(s\) were left out/))).to.be.true
   })
 
+  for (const [where, permissions] of [
+    ['in its own process', {}],
+    ['inside the server', { fullAccess: true }]
+  ]) {
+    it(`should not lose storage updates made at the same time by a plugin ${where}`, async () => {
+      const plugin = await startPlugin(
+        `
+        const errors = []
+        // What plugins did without update: each write starts from the same old list
+        await Promise.all(Array.from({ length: 20 }, (_, i) => context.storage.set('list', [...(context.storage.get('list') || []), i])))
+        const results = [context.storage.get('list').length]
+        await context.storage.delete('list')
+        for (const open of [() => context.storage, () => context.userStorage, () => context.users.storage(context.user.id)]) {
+          await Promise.all(Array.from({ length: 20 }, async (_, i) => (await open()).update('list', (list = []) => [...list, i])))
+          results.push((await open()).get('list')?.length)
+          await (await open()).update('list', async () => []).catch((error) => errors.push(error.message))
+          await (await open()).update('list', () => { throw new Error('mine') }).catch((error) => errors.push(error.message))
+        }
+        await context.storage.update('list', () => undefined)
+        return { message: JSON.stringify({ results, errors: [...new Set(errors)], left: Object.keys(context.storage.getAll()) }) }`,
+        { permissions }
+      )
+      const reader = await Database.userModel.create({ username: 'reader', pash: 'hash', type: 'user', isActive: true, permissions: {}, bookmarks: [], extraData: {} })
+      const result = await PluginManager.runAction(plugin, PluginManager.getExtension(plugin, 'run'), { user: reader, libraryItem: null }, {})
+      const userData = await PluginManager.getUserData(plugin, reader.id)
+      expect(JSON.parse(result.message)).to.deep.equal({
+        // context.userStorage is what was stored when the hook started, until it writes
+        results: [1, 20, 20, 40],
+        errors: ['The function for update cannot be async: get what it needs first', 'mine'],
+        left: []
+      })
+      expect(userData.storage.list).to.have.length(40)
+    })
+  }
+
   describe('without the permission model, as in a single-file executable', () => {
     beforeEach(() => {
       sinon.stub(PluginManager, 'getPermissionFlag').returns(null)

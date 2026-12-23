@@ -54,6 +54,8 @@ const util = require('util')
  * @property {boolean} [isDev] context.plugin.isDev. Defaults to true.
  * @property {*} [internals] context.internals, for plugins with the "fullAccess" permission
  *
+ * @typedef {{ data: Object<string, any>, queue?: Promise<void> }} StorageHolder stored values, replaced on each write, and the writes that are not done
+ *
  * @typedef LogEntry
  * @property {'debug'|'info'|'warn'|'error'} level
  * @property {string} message
@@ -121,35 +123,65 @@ function checkStorageKey(key) {
 }
 
 /**
- * Storage with the rules of the server: keys of 1 to 200 characters, JSON values, at most 1 MiB of JSON
+ * Storage with the rules of the server: keys of 1 to 200 characters, JSON values, at most 1 MiB of JSON.
+ * As on the server, writes happen one after another and take a moment, and until then `get` returns the old value.
  *
- * @param {{ data: Object<string, any> }} holder the stored values, replaced on each write
+ * @param {StorageHolder} holder
+ * @param {Object} [options]
+ * @param {boolean} [options.isSnapshot] the storage of a user: read when the hook starts or users.storage() is called, and after its own writes
  * @returns {PluginStorage}
  */
-function createStorage(holder) {
-  /** @param {(data: Object<string, any>) => void} change */
-  const write = async (change) => {
-    const next = { ...holder.data }
-    change(next)
-    if (JSON.stringify(next).length > STORAGE_MAX_LENGTH) throw new Error(`Plugin storage cannot be bigger than ${STORAGE_MAX_LENGTH} characters of JSON`)
-    holder.data = next
+function createStorage(holder, { isSnapshot = false } = {}) {
+  let snapshot = holder.data
+  const read = () => (isSnapshot ? snapshot : holder.data)
+  /**
+   * @param {Object<string, any>} data
+   * @param {string} key
+   */
+  const valueOf = (data, key) => (Object.prototype.hasOwnProperty.call(data, key) ? structuredClone(data[key]) : undefined)
+  /**
+   * @param {string} key
+   * @param {(value: any) => any} getValue
+   */
+  const write = (key, getValue) => {
+    const result = (holder.queue || Promise.resolve()).then(async () => {
+      await new Promise((resolve) => setImmediate(resolve))
+      const value = getValue(valueOf(holder.data, key))
+      if (typeof value?.then === 'function') throw new Error('The function for update cannot be async: get what it needs first')
+      const { [key]: _, ...others } = holder.data
+      let next = others
+      if (value !== undefined) {
+        const jsonValue = toJson(value, `The value for "${key}"`)
+        if (jsonValue === undefined) throw new Error('value must be JSON (string, number, boolean, null, array or object)')
+        next = { ...holder.data, [key]: jsonValue }
+      }
+      if (JSON.stringify(next).length > STORAGE_MAX_LENGTH) throw new Error(`Plugin storage cannot be bigger than ${STORAGE_MAX_LENGTH} characters of JSON`)
+      holder.data = next
+      snapshot = next
+    })
+    holder.queue = result.catch(() => {})
+    return result
   }
   return {
     get: (key) => {
       checkStorageKey(key)
-      return Object.prototype.hasOwnProperty.call(holder.data, key) ? structuredClone(holder.data[key]) : undefined
+      return valueOf(read(), key)
     },
-    getAll: () => structuredClone(holder.data),
+    getAll: () => structuredClone(read()),
     set: async (key, value) => {
       checkStorageKey(key)
-      if (value === undefined) return write((data) => delete data[key])
       const jsonValue = toJson(value, `The value for "${key}"`)
-      if (jsonValue === undefined) throw new Error('value must be JSON (string, number, boolean, null, array or object)')
-      return write((data) => (data[key] = jsonValue))
+      if (value !== undefined && jsonValue === undefined) throw new Error('value must be JSON (string, number, boolean, null, array or object)')
+      return write(key, () => jsonValue)
+    },
+    update: async (key, fn) => {
+      checkStorageKey(key)
+      if (typeof fn !== 'function') throw new Error('update needs a function that returns the new value')
+      return write(key, fn)
     },
     delete: async (key) => {
       checkStorageKey(key)
-      return write((data) => delete data[key])
+      return write(key, () => undefined)
     }
   }
 }
@@ -218,8 +250,9 @@ function createPluginTester(plugin, options = {}) {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
 
   let config = { ...getDefaultValues(manifest.config?.formFields), ...toJson(options.config || {}, 'config') }
+  /** @type {StorageHolder} */
   const storage = { data: toJson(options.storage || {}, 'storage') }
-  /** @type {Map<string, { user: TestUser, config: Object<string, any>|null, storage: { data: Object<string, any> } }>} */
+  /** @type {Map<string, { user: TestUser, config: Object<string, any>|null, storage: StorageHolder }>} */
   const users = new Map()
   for (const user of options.users || []) {
     users.set(user.id, { user: toJson(user, 'user'), config: user.config ? toJson(user.config, 'user config') : null, storage: { data: toJson(user.storage || {}, 'user storage') } })
@@ -256,6 +289,8 @@ function createPluginTester(plugin, options = {}) {
     return entry
   }
   const toPlainUser = (user) => ({ id: user.id, username: user.username, type: user.type })
+  /** Wait for writes the plugin did not wait for, so tests can check tester.storage right after a hook */
+  const waitForWrites = () => Promise.all([storage, ...[...users.values()].map((entry) => entry.storage)].map((holder) => holder.queue))
 
   /**
    * A context like the one the server passes to hooks
@@ -277,7 +312,7 @@ function createPluginTester(plugin, options = {}) {
       }
       userProps.user = plainUser
       userProps.userConfig = userConfigOf(entry)
-      userProps.userStorage = createStorage(entry.storage)
+      userProps.userStorage = createStorage(entry.storage, { isSnapshot: true })
     }
     const context = {
       apiVersion: /** @type {1} */ (1),
@@ -327,7 +362,7 @@ function createPluginTester(plugin, options = {}) {
           return entry ? userConfigOf(entry) : null
         },
         listWithConfig: async () => [...users.values()].filter((entry) => entry.config && entry.user.isActive !== false).map((entry) => ({ user: toPlainUser(entry.user), config: userConfigOf(entry) })),
-        storage: async (userId) => createStorage(getUserEntry(userId).storage)
+        storage: async (userId) => createStorage(getUserEntry(userId).storage, { isSnapshot: true })
       },
       ...userProps,
       ...toJson(rest, 'context props'),
@@ -377,6 +412,7 @@ function createPluginTester(plugin, options = {}) {
     } finally {
       clearTimeout(timer)
       runningHooks.delete(controller)
+      await waitForWrites()
     }
   }
 
@@ -438,6 +474,7 @@ function createPluginTester(plugin, options = {}) {
             })
         )
       )
+      await waitForWrites()
       return { handlers: handlers.length, errors }
     },
 
