@@ -112,6 +112,58 @@ describe('Limits of plugins in their own process', function () {
     })
   }
 
+  for (const [where, permissions] of [
+    ['in its own process', { libraryItems: true }],
+    ['inside the server', { fullAccess: true }]
+  ]) {
+    it(`should tell a plugin ${where} what the user can see and do`, async () => {
+      const library = await Database.libraryModel.create({ name: 'Books', mediaType: 'book' })
+      const other = await Database.libraryModel.create({ name: 'Hidden', mediaType: 'book' })
+      const createItem = async (libraryId, values = {}) => {
+        const folder = await Database.libraryFolderModel.create({ path: '/books', libraryId })
+        const book = await Database.bookModel.create({ title: 'Book', audioFiles: [], tags: [], narrators: [], genres: [], chapters: [], ...values })
+        return (await Database.libraryItemModel.create({ libraryFiles: [], mediaId: book.id, mediaType: 'book', libraryId, libraryFolderId: folder.id })).id
+      }
+      const ids = { visible: await createItem(library.id), hidden: await createItem(other.id), explicit: await createItem(library.id, { explicit: true }) }
+      const reader = await Database.userModel.create({
+        username: 'reader',
+        pash: 'hash',
+        type: 'user',
+        isActive: true,
+        permissions: { ...Database.userModel.getDefaultPermissionsForUserType('user'), accessAllLibraries: false, librariesAccessible: [library.id] },
+        bookmarks: [],
+        extraData: {}
+      })
+      const plugin = await startPlugin(
+        `
+        const ids = ${JSON.stringify(ids)}
+        const found = async (options) => {
+          const names = []
+          for (const [name, id] of Object.entries(ids)) if (await context.libraryItems.get(id, options)) names.push(name)
+          return names
+        }
+        return { message: JSON.stringify({
+          all: await found(),
+          reader: await found({ userId: context.user.id }),
+          missing: await found({ userId: undefined }),
+          unknown: await found({ userId: 'nobody' }),
+          mistake: await context.libraryItems.get(ids.visible, context.user.id).catch((error) => error.message),
+          permissions: context.user.permissions
+        }) }`,
+        { permissions }
+      )
+      const result = await PluginManager.runAction(plugin, PluginManager.getExtension(plugin, 'run'), { user: reader, libraryItem: null }, {})
+      expect(JSON.parse(result.message)).to.deep.equal({
+        all: ['visible', 'hidden', 'explicit'],
+        reader: ['visible'],
+        missing: [],
+        unknown: [],
+        mistake: 'The options of libraryItems.get must be an object, like { userId: context.user.id }',
+        permissions: { update: false, delete: false, download: true, upload: false }
+      })
+    })
+  }
+
   it('should not start when a symlink leads out of the plugin folder, because the plugin could read what it leads to', async () => {
     const outside = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-plugin-limits-outside-'))
     const dir = Path.join(pluginsPath, 'limits')
