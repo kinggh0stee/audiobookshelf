@@ -606,6 +606,17 @@ module.exports.onUserConfigSave = async (context, values) => ({ message: (contex
       expect(again.stderr).to.include('already exists and is not an empty folder')
     })
 
+    it('should create a plugin whose tests pass with any name', async function () {
+      this.timeout(120000)
+      for (const [i, name] of ["Reader's Plugin", 'Back\\slash', 'Cash $& Carry', "Dollar $' Quote", 'Say "Hi" `Now`'].entries()) {
+        const { path, manifest } = createPlugin(Path.join(dir, `plugin-${i}`), { name })
+        expect(manifest.name).to.equal(name)
+        const tests = await runNode('--test-reporter=tap', ['--test'], { cwd: path })
+        expect(tests.code, `${name}: ${tests.stdout}${tests.stderr}`).to.equal(0)
+        expect(tests.stdout).to.match(/# pass 2/)
+      }
+    })
+
     it('should create a plugin that runs on the server', async function () {
       this.timeout(30000)
       global.ServerSettings = {}
