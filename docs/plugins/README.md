@@ -202,7 +202,7 @@ The zip holds the plugin folder's files, with `manifest.json` and `index.js` eit
 | Files in a zip             | 10,000            |
 | Size of the files in a zip | 300 MB            |
 
-Downloads follow up to 5 redirects. An https index that redirects to http is refused. Zips can be served over http, because the sha256 from the index protects them. Zip entries with `..` or absolute paths are refused, and symlinks in a zip are not created.
+Downloads follow up to 5 redirects. An https index that redirects to http is refused. Zips can be served over http, because the sha256 from the index protects them. Zip entries with `..` or absolute paths, or that unpack to another size than the zip says, are refused, and symlinks in a zip are not created.
 
 ## Isolation and permissions
 

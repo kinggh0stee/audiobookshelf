@@ -99,6 +99,62 @@ describe('PluginRepositoryManager', () => {
     })
   })
 
+  describe('extractZip', () => {
+    let tempDir
+    let outputPath
+    beforeEach(async () => {
+      tempDir = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-plugin-extract-test-'))
+      outputPath = Path.join(tempDir, 'out')
+      await fs.mkdir(outputPath)
+    })
+    afterEach(() => fs.rm(tempDir, { recursive: true, force: true }))
+
+    /**
+     * Change the uncompressed size that the zip declares for its only file
+     *
+     * @param {Buffer} zip
+     * @param {number} size
+     */
+    const declareSize = (zip, size) => {
+      const patched = Buffer.from(zip)
+      patched.writeUInt32LE(size, patched.indexOf(Buffer.from('PK\x01\x02', 'latin1')) + 24)
+      return patched
+    }
+
+    /** @param {Buffer} zip */
+    const extract = async (zip) => {
+      const zipPath = Path.join(tempDir, 'plugin.zip')
+      await fs.writeFile(zipPath, zip)
+      return PluginRepositoryManager.extractZip(zipPath, outputPath)
+    }
+
+    it('should extract files and folders, also of zips made while streaming', async () => {
+      const big = crypto.randomBytes(300 * 1024).toString('hex')
+      await extract(await createZip({ 'manifest.json': '{}', 'lib/a/b.js': 'deep', 'empty.txt': '', 'big.txt': big }))
+      expect(await fs.readFile(Path.join(outputPath, 'manifest.json'), 'utf8')).to.equal('{}')
+      expect(await fs.readFile(Path.join(outputPath, 'lib', 'a', 'b.js'), 'utf8')).to.equal('deep')
+      expect(await fs.readFile(Path.join(outputPath, 'empty.txt'), 'utf8')).to.equal('')
+      expect(await fs.readFile(Path.join(outputPath, 'big.txt'), 'utf8')).to.equal(big)
+    })
+
+    it('should stop at the declared size of a file that unpacks to more', async () => {
+      // archiver sets the data descriptor flag, for which node-stream-zip does not check sizes
+      const zip = await createZip({ 'bomb.bin': Buffer.alloc(20 * 1024 * 1024) })
+      expect(zip.length).to.be.below(100 * 1024)
+      expect(zip.readUInt16LE(6) & 0x8).to.equal(0x8)
+      const error = await extract(declareSize(zip, 1)).catch((e) => e)
+      expect(error).to.be.instanceOf(Error)
+      expect(error.message).to.equal('The plugin download is not a usable zip file: "bomb.bin" is bigger than the zip says')
+      expect((await fs.stat(Path.join(outputPath, 'bomb.bin')).catch(() => ({ size: 0 }))).size).to.be.at.most(1)
+    })
+
+    it('should refuse a file that unpacks to less than its declared size, and too big a total', async () => {
+      const zip = await createZip({ 'a.txt': 'abc' })
+      expect((await extract(declareSize(zip, 4)).catch((e) => e)).message).to.match(/"a.txt" is smaller than the zip says/)
+      expect((await extract(declareSize(zip, 301 * 1024 * 1024)).catch((e) => e)).message).to.match(/bigger than 300 MB/)
+    })
+  })
+
   describe('validateRepositoryUrl', () => {
     it('should accept http(s) urls without credentials and drop the fragment', () => {
       expect(validateRepositoryUrl('https://example.com/plugins.json#top')).to.deep.equal({ url: 'https://example.com/plugins.json' })
