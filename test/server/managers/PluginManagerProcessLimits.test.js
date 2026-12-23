@@ -1,0 +1,101 @@
+const { expect } = require('chai')
+const { Sequelize } = require('sequelize')
+const sinon = require('sinon')
+const os = require('os')
+const Path = require('path')
+const fs = require('fs/promises')
+
+const Database = require('../../../server/Database')
+const Logger = require('../../../server/Logger')
+const PluginManager = require('../../../server/managers/PluginManager')
+const { hashPluginFolder } = require('../../../server/utils/pluginFiles')
+const { MAX_RUNNING_API_CALLS } = require('../../../server/utils/pluginProcess')
+
+const PLUGIN_ID = '1f0a6f0e-3d0b-4a53-9d3c-5b7f0c8f2a11'
+
+describe('Limits of plugins in their own process', function () {
+  // Each test starts Node.js processes
+  this.timeout(20000)
+
+  /** @type {string} */
+  let pluginsPath
+
+  /**
+   * Write and approve a plugin with an action, then start the plugin system
+   *
+   * @param {string} onAction body of an async function (context)
+   * @param {Object} [manifestOverrides]
+   * @param {Object} [initOptions] for PluginManager.init
+   */
+  async function startPlugin(onAction, manifestOverrides = {}, initOptions = {}) {
+    const dir = Path.join(pluginsPath, 'limits')
+    await fs.mkdir(dir, { recursive: true })
+    await fs.writeFile(Path.join(dir, 'manifest.json'), JSON.stringify({ id: PLUGIN_ID, name: 'limits', version: '1.0.0', apiVersion: 1, extensions: [{ name: 'run', target: 'item.detail.actions', label: 'Run' }], ...manifestOverrides }))
+    await fs.writeFile(Path.join(dir, 'index.js'), `module.exports.init = () => {}\nmodule.exports.onAction = async (context) => {\n${onAction}\n}`)
+    await Database.pluginModel.create({ id: PLUGIN_ID, name: 'limits', version: '1.0.0', approvedHash: await hashPluginFolder(dir), isEnabled: true })
+    await PluginManager.init({ pluginsPath, enabled: true, devPluginsPath: null, ...initOptions })
+    return PluginManager.getPlugin(PLUGIN_ID)
+  }
+
+  const run = (plugin) => PluginManager.runAction(plugin, PluginManager.getExtension(plugin, 'run'), { user: { id: 'u1', username: 'reader', type: 'user' }, libraryItem: null }, {})
+
+  beforeEach(async () => {
+    global.ServerSettings = {}
+    Database.sequelize = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
+    Database.sequelize.uppercaseFirst = (str) => (str ? `${str[0].toUpperCase()}${str.substr(1)}` : '')
+    await Database.buildModels()
+    pluginsPath = await fs.realpath(await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-plugin-limits-test-')))
+    for (const level of ['info', 'debug', 'warn', 'error']) sinon.stub(Logger, level)
+  })
+
+  afterEach(async () => {
+    await PluginManager.init({ enabled: false })
+    sinon.restore()
+    await fs.rm(pluginsPath, { recursive: true, force: true })
+    await Database.sequelize.close()
+  })
+
+  it('should not keep output without line ends in memory, or write everything a plugin logs to the server log', async () => {
+    const plugin = await startPlugin(`
+      const mb = 'a'.repeat(1024 * 1024)
+      for (let i = 0; i < 200; i++) await new Promise((resolve) => process.stdout.write(mb, resolve))
+      for (let i = 0; i < 20000; i++) context.log.info('line ' + i)
+      for (let i = 0; i < 20000; i++) console.error('error ' + i)
+      return { message: 'done' }`)
+    const before = process.memoryUsage().rss
+    expect(await run(plugin)).to.deep.include({ success: true, message: 'done' })
+    // Without a limit the 200 MB line alone stays in memory
+    expect((process.memoryUsage().rss - before) / 1024 / 1024).to.be.below(150)
+
+    const lines = ['info', 'debug', 'warn', 'error'].flatMap((level) => Logger[level].args)
+    expect(lines.length).to.be.within(1000, 1100)
+    expect(lines.some((args) => /logging too much/.test(args.join(' ')))).to.be.true
+    expect(plugin.status).to.equal('running')
+
+    await PluginManager.init({ enabled: false })
+    expect(Logger.warn.calledWithMatch(sinon.match(/\d+ log line\(s\) were left out/))).to.be.true
+  })
+
+  it('should run a limited number of API calls of a plugin at once, and answer all of them', async () => {
+    const plugin = await startPlugin(
+      `
+      const items = await Promise.all(Array.from({ length: 3000 }, (_, i) => context.libraryItems.get('li' + i)))
+      return { message: String(new Set(items.map((item) => item.id)).size) }`,
+      { permissions: { libraryItems: true } },
+      { pingIntervalMs: 20, unresponsiveTimeoutMs: 200 }
+    )
+    let running = 0
+    let mostRunning = 0
+    sinon.stub(Database.libraryItemModel, 'getExpandedById').callsFake(async (id) => {
+      mostRunning = Math.max(mostRunning, ++running)
+      // Longer than unresponsiveTimeoutMs in all: a plugin that waits for the server is not stuck
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      running--
+      return { toOldJSONExpanded: () => ({ id }) }
+    })
+    expect(await run(plugin)).to.deep.include({ success: true, message: '3000' })
+    // The server stops reading at the limit, but handles the messages it had read by then
+    expect(mostRunning).to.be.within(MAX_RUNNING_API_CALLS, 1500)
+    expect(plugin.status).to.equal('running')
+  })
+})

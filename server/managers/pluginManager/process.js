@@ -141,7 +141,7 @@ class PluginManagerProcess {
       onSubscribe: (name) => {
         if (plugin.process !== pluginProcess || eventSubscriptions.has(name)) return
         if (!manifest.permissions.events.includes(name)) {
-          this.logPlugin(plugin, 'warn', `Plugin "${manifest.name}" tried to subscribe to "${name}" without the permission`)
+          pluginProcess.pluginLog.write('warn', `tried to subscribe to "${name}" without the permission`, 'server')
           return
         }
         try {
@@ -150,7 +150,7 @@ class PluginManagerProcess {
             this.subscribe(plugin, name, (payload) => pluginProcess.send({ type: 'event', name, payload }))
           )
         } catch (error) {
-          this.logPlugin(plugin, 'warn', `Plugin "${manifest.name}" cannot subscribe to "${name}": ${error.message}`)
+          pluginProcess.pluginLog.write('warn', `cannot subscribe to "${name}": ${error.message}`, 'server')
         }
       },
       onUnsubscribe: (name) => {
