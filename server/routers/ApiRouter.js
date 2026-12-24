@@ -202,9 +202,9 @@ class ApiRouter {
     // Backup Routes
     //
     this.router.get('/backups', BackupController.middleware.bind(this), BackupController.getAll.bind(this))
-    this.router.post('/backups', BackupController.middleware.bind(this), BackupController.create.bind(this))
+    this.router.post('/backups', BackupController.middleware.bind(this), BackupController.rootWhenPluginsEnabled.bind(this), BackupController.create.bind(this))
     this.router.delete('/backups/:id', BackupController.middleware.bind(this), BackupController.delete.bind(this))
-    this.router.get('/backups/:id/download', BackupController.middleware.bind(this), BackupController.download.bind(this))
+    this.router.get('/backups/:id/download', BackupController.middleware.bind(this), BackupController.rootWhenPluginsEnabled.bind(this), BackupController.download.bind(this))
     this.router.get('/backups/:id/apply', BackupController.middleware.bind(this), BackupController.rootWhenPluginsEnabled.bind(this), BackupController.apply.bind(this))
     this.router.post('/backups/upload', BackupController.middleware.bind(this), BackupController.rootWhenPluginsEnabled.bind(this), fileUploadParser, BackupController.upload.bind(this))
     this.router.patch('/backups/path', BackupController.middleware.bind(this), BackupController.rootWhenPluginsEnabled.bind(this), BackupController.updatePath.bind(this))

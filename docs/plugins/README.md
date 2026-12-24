@@ -103,9 +103,15 @@ The Installed tab shows where each plugin came from: the link, without its query
 - **Disable** stops a plugin. It stays stopped until it is enabled again, also when it is updated.
 - **Uninstall** stops a plugin and deletes its folder. Its settings and stored data are kept, so installing it again brings them back, unless you choose to delete them too.
 
-### Backups
+### Backups and authentication settings
 
-While plugins are on, only the root user can restore or upload backups, or change the backup folder. A backup is a database file that anyone can edit, and restoring one replaces every user, the root user included.
+While plugins are on, only the root user can create, download, restore or upload backups, change the backup folder, or change the authentication settings. Each of these could let an admin log in as the root user, who decides what code runs on the server:
+
+- A backup holds the secret the server signs logins with, and everyone's sessions.
+- Restoring a backup replaces every user, the root user included, and a backup is a database file that anyone can edit.
+- The authentication settings decide who can log in, with which OpenID Connect provider, and how its accounts are matched to users.
+
+Admins can still see the list of backups and delete backups.
 
 For the same reason, while plugins are on:
 

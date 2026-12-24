@@ -4,6 +4,7 @@ const http = require('http')
 const express = require('express')
 
 const ApiRouter = require('../../../server/routers/ApiRouter')
+const BackupController = require('../../../server/controllers/BackupController')
 const PluginController = require('../../../server/controllers/PluginController')
 const ApiCacheManager = require('../../../server/managers/ApiCacheManager')
 const PluginManager = require('../../../server/managers/PluginManager')
@@ -39,7 +40,7 @@ const PLUGIN_ROUTES = [
 const PLUGIN_HANDLERS = ['getAll', 'getExtensions', 'install', 'stageFromUrl', 'updateSigning', 'updateConfig', 'enable', 'uninstall', 'runAction', 'getPanel', 'updateUserConfig', 'runJob', 'getLogs', 'getPage', 'handleRoute']
 
 describe('ApiRouter', () => {
-  describe('routes for plugins', () => {
+  describe('routes for plugins, and routes that could let an admin log in as the root user', () => {
     let server
     let baseUrl
 
@@ -63,6 +64,9 @@ describe('ApiRouter', () => {
     beforeEach(async () => {
       sinon.stub(Logger, 'warn')
       // In place of what the checks guard. Stubbed before the routes are made, because the routes bind them.
+      sinon.stub(BackupController, 'create').callsFake((req, res) => res.sendStatus(200))
+      sinon.stub(BackupController, 'download').callsFake((req, res) => res.sendStatus(200))
+
       for (const name of PLUGIN_HANDLERS) sinon.stub(PluginController, name).callsFake((req, res) => res.sendStatus(200))
 
       const apiRouter = new ApiRouter({
@@ -104,6 +108,37 @@ describe('ApiRouter', () => {
       sinon.stub(PluginManager, 'enabled').value(false)
       for (const [method, path] of PLUGIN_ROUTES) expect(await requestAs('root', method, path), `${method} ${path}`).to.equal(404)
       for (const name of PLUGIN_HANDLERS) expect(PluginController[name].called, name).to.equal(false)
+    })
+
+    it('should only let the root user create, download, restore or upload backups, or change their folder, while plugins are on', async () => {
+      sinon.stub(PluginManager, 'enabled').value(true)
+
+      expect(await requestAs('admin', 'POST', '/backups')).to.equal(403)
+      expect(await requestAs('admin', 'GET', '/backups/backup-1/download')).to.equal(403)
+      expect(await requestAs('admin', 'GET', '/backups/backup-1/apply')).to.equal(403)
+      expect(await requestAs('admin', 'POST', '/backups/upload')).to.equal(403)
+      expect(await requestAs('admin', 'PATCH', '/backups/path')).to.equal(403)
+      expect(BackupController.create.called).to.equal(false)
+      expect(BackupController.download.called).to.equal(false)
+
+      expect(await requestAs('root', 'POST', '/backups')).to.equal(200)
+      expect(await requestAs('root', 'GET', '/backups/backup-1/download')).to.equal(200)
+    })
+
+    it('should only let the root user change the authentication settings while plugins are on', async () => {
+      sinon.stub(PluginManager, 'enabled').value(true)
+
+      expect(await requestAs('admin', 'PATCH', '/auth-settings')).to.equal(403)
+      // The root user gets past the check to the update, which refuses the empty body
+      expect(await requestAs('root', 'PATCH', '/auth-settings')).to.equal(400)
+    })
+
+    it('should let admins create and download backups and change the authentication settings while plugins are off', async () => {
+      sinon.stub(PluginManager, 'enabled').value(false)
+
+      expect(await requestAs('admin', 'POST', '/backups')).to.equal(200)
+      expect(await requestAs('admin', 'GET', '/backups/backup-1/download')).to.equal(200)
+      expect(await requestAs('admin', 'PATCH', '/auth-settings')).to.equal(400)
     })
   })
 })
