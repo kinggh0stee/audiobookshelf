@@ -1343,7 +1343,7 @@ for (const hook of ['onAction', 'onPanel', 'onJob', 'onRequest', 'onMetadataSear
         expect(await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).to.include({ success: false, message: 'The job threw an error, see the server log' })
         PluginManager.jobTimeoutMs = 30
         behave({ onJob: 'hang' })
-        expect(await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).to.include({ success: false, message: 'Timed out after 0.03 seconds. It runs again once this run has stopped.' })
+        expect(await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).to.include({ success: false, message: 'Timed out after 0.03 seconds. It runs again once this run has stopped. Reload the plugin to stop it now.' })
       })
 
       it('should not run a job again while a run that timed out goes on', async () => {

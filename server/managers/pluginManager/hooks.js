@@ -85,7 +85,7 @@ class PluginManagerHooks {
     const stopped = new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(new PluginStoppedError(`stopped while ${hookName} was running`)), { once: true }))
     let hookPromise = null
     try {
-      const hookPromise = this.invokeHook(plugin, hookName, contextProps, args, controller.signal)
+      hookPromise = this.invokeHook(plugin, hookName, contextProps, args, controller.signal)
       const value = await withTimeout(Promise.race([hookPromise, stopped]), timeoutMs, `${hookName} timed out after ${formatDuration(timeoutMs)}`)
       return { ok: true, value }
     } catch (error) {
@@ -238,7 +238,7 @@ class PluginManagerHooks {
   checkUserCanUsePage(user, page) {
     if (page.access === 'root') return user.isRoot
     if (page.access === 'admin') return user.isAdminOrUp
-    return true
+    return page.access === 'user'
   }
 
   /**

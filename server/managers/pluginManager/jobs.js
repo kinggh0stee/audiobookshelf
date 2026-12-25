@@ -78,7 +78,7 @@ class PluginManagerJobs {
       state.finishedAt = Date.now()
       state.durationMs = state.finishedAt - state.startedAt
       state.success = result.success
-      state.message = result.message || (result.timedOut ? `Timed out after ${formatDuration(this.jobTimeoutMs)}. It runs again once this run has stopped.` : result.threw ? 'The job threw an error, see the server log' : null)
+      state.message = result.message || (result.timedOut ? `Timed out after ${formatDuration(this.jobTimeoutMs)}. It runs again once this run has stopped. Reload the plugin to stop it now.` : result.threw ? 'The job threw an error, see the server log' : null)
       if (plugin.runId === runId && plugin.instance) {
         const jobNames = plugin.manifest.jobs.map((j) => j.name)
         const jobState = Object.fromEntries(Object.entries(isPlainObject(plugin.instance.jobState) ? plugin.instance.jobState : {}).filter(([name]) => jobNames.includes(name)))
