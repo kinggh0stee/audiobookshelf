@@ -19,6 +19,7 @@ const stoppedRuns = new WeakSet()
  * @property {(key: string) => any} get
  * @property {() => Object<string, any>} getAll
  * @property {(key: string, value: any) => Promise<void>} set setting undefined deletes the key
+ * @property {(key: string, fn: (value: any) => any) => Promise<void>} update set the value that fn makes from the stored value, with no other write in between
  * @property {(key: string) => Promise<void>} delete
  *
  * @typedef PluginPlainUser
@@ -121,6 +122,19 @@ function createStorageApi({ read, update }) {
       if (value === undefined) return remove(key)
       const jsonValue = toJsonValue(value)
       return write((storage) => ({ ...storage, [key]: jsonValue }))
+    },
+    update: async (key, fn) => {
+      checkStorageKey(key)
+      if (typeof fn !== 'function') throw new Error('update needs a function that returns the new value')
+      return write((storage) => {
+        const value = fn(Object.prototype.hasOwnProperty.call(storage, key) ? structuredClone(storage[key]) : undefined)
+        if (value === undefined) {
+          delete storage[key]
+          return storage
+        }
+        if (typeof value?.then === 'function') throw new Error('The function for update cannot be async: get what it needs first')
+        return { ...storage, [key]: toJsonValue(value) }
+      })
     },
     delete: async (key) => {
       checkStorageKey(key)

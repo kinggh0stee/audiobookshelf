@@ -47,6 +47,21 @@ function getReports(context) {
 }
 
 /**
+ * @param {PluginContext} context plugin API
+ * @param {(report: any) => boolean} isRemoved
+ * @returns {Promise<number>} how many reports were removed
+ */
+async function removeReports(context, isRemoved) {
+  let removed = 0
+  await context.storage.update('reports', (reports = []) => {
+    const remaining = reports.filter((/** @type {any} */ report) => !isRemoved(report))
+    removed = reports.length - remaining.length
+    return remaining
+  })
+  return removed
+}
+
+/**
  * Save a report from a user and send it to the webhook
  *
  * @param {Object} context plugin API of the onAction hook
@@ -65,7 +80,8 @@ async function addReport(context, report) {
   context.log.info(`"${user.username}" reported "${fullReport.issue}" for "${fullReport.title}": ${fullReport.details || '(no details)'}`)
 
   // Plugin storage is kept in the database with the plugin's settings
-  await context.storage.set('reports', [...getReports(context), fullReport].slice(-MAX_REPORTS))
+  // "update" and not "set", so two reports at the same time are both kept
+  await context.storage.update('reports', (reports = []) => [...reports, fullReport].slice(-MAX_REPORTS))
   await sendWebhook(context, { event: 'report', ...fullReport }, context.signal)
 }
 
@@ -221,11 +237,9 @@ module.exports.onRequest = async (context, request) => {
   }
 
   if (request.method === 'DELETE' && request.route === '/reports/:libraryItemId') {
-    const reports = getReports(context)
-    const remaining = reports.filter((r) => r.libraryItemId !== request.params.libraryItemId)
-    if (remaining.length === reports.length) return { status: 404, body: { error: 'No reports for this item' } }
-    await context.storage.set('reports', remaining)
-    return { body: { removed: reports.length - remaining.length } }
+    const removed = await removeReports(context, (r) => r.libraryItemId === request.params.libraryItemId)
+    if (!removed) return { status: 404, body: { error: 'No reports for this item' } }
+    return { body: { removed } }
   }
 
   return { status: 404, body: { error: 'Not found' } }
