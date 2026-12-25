@@ -94,6 +94,81 @@ describe('PluginRepositoryManager', () => {
       stubResponse('http://example.com/plugin.zip')
       expect(await PluginRepositoryManager.downloadFile('http://example.com/plugin.zip', Path.join(tempDir, 'b.zip'))).to.equal(sha256(Buffer.from('zip bytes')))
     })
+
+    it('should follow relative redirects of a real server, but not forever', async () => {
+      const server = http.createServer((req, res) => {
+        const count = Number(req.url.slice(1))
+        if (count === 0) return res.end('zip bytes')
+        res.writeHead(302, { Location: count > 100 ? req.url : String(count - 1) })
+        res.end('moved')
+      })
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+      try {
+        const baseUrl = `http://127.0.0.1:${server.address().port}`
+        expect(await PluginRepositoryManager.downloadFile(`${baseUrl}/5`, Path.join(tempDir, 'a.zip'))).to.equal(sha256(Buffer.from('zip bytes')))
+        const error = await PluginRepositoryManager.downloadFile(`${baseUrl}/101`, Path.join(tempDir, 'b.zip')).catch((e) => e)
+        expect(error.message).to.equal('Could not download the plugin: there were too many redirects')
+      } finally {
+        server.closeAllConnections()
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+  })
+
+  describe('extractZip', () => {
+    let tempDir
+    let outputPath
+    beforeEach(async () => {
+      tempDir = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-plugin-extract-test-'))
+      outputPath = Path.join(tempDir, 'out')
+      await fs.mkdir(outputPath)
+    })
+    afterEach(() => fs.rm(tempDir, { recursive: true, force: true }))
+
+    /**
+     * Change the uncompressed size that the zip declares for its only file
+     *
+     * @param {Buffer} zip
+     * @param {number} size
+     */
+    const declareSize = (zip, size) => {
+      const patched = Buffer.from(zip)
+      patched.writeUInt32LE(size, patched.indexOf(Buffer.from('PK\x01\x02', 'latin1')) + 24)
+      return patched
+    }
+
+    /** @param {Buffer} zip */
+    const extract = async (zip) => {
+      const zipPath = Path.join(tempDir, 'plugin.zip')
+      await fs.writeFile(zipPath, zip)
+      return PluginRepositoryManager.extractZip(zipPath, outputPath)
+    }
+
+    it('should extract files and folders, also of zips made while streaming', async () => {
+      const big = crypto.randomBytes(300 * 1024).toString('hex')
+      await extract(await createZip({ 'manifest.json': '{}', 'lib/a/b.js': 'deep', 'empty.txt': '', 'big.txt': big }))
+      expect(await fs.readFile(Path.join(outputPath, 'manifest.json'), 'utf8')).to.equal('{}')
+      expect(await fs.readFile(Path.join(outputPath, 'lib', 'a', 'b.js'), 'utf8')).to.equal('deep')
+      expect(await fs.readFile(Path.join(outputPath, 'empty.txt'), 'utf8')).to.equal('')
+      expect(await fs.readFile(Path.join(outputPath, 'big.txt'), 'utf8')).to.equal(big)
+    })
+
+    it('should stop at the declared size of a file that unpacks to more', async () => {
+      // archiver sets the data descriptor flag, for which node-stream-zip does not check sizes
+      const zip = await createZip({ 'bomb.bin': Buffer.alloc(20 * 1024 * 1024) })
+      expect(zip.length).to.be.below(100 * 1024)
+      expect(zip.readUInt16LE(6) & 0x8).to.equal(0x8)
+      const error = await extract(declareSize(zip, 1)).catch((e) => e)
+      expect(error).to.be.instanceOf(Error)
+      expect(error.message).to.equal('The plugin download is not a usable zip file: "bomb.bin" is bigger than the zip says')
+      expect((await fs.stat(Path.join(outputPath, 'bomb.bin')).catch(() => ({ size: 0 }))).size).to.be.at.most(1)
+    })
+
+    it('should refuse a file that unpacks to less than its declared size, and too big a total', async () => {
+      const zip = await createZip({ 'a.txt': 'abc' })
+      expect((await extract(declareSize(zip, 4)).catch((e) => e)).message).to.match(/"a.txt" is smaller than the zip says/)
+      expect((await extract(declareSize(zip, 301 * 1024 * 1024)).catch((e) => e)).message).to.match(/bigger than 300 MB/)
+    })
   })
 
   describe('validateRepositoryUrl', () => {

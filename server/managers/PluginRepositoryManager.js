@@ -2,6 +2,8 @@ const Path = require('path')
 const crypto = require('crypto')
 const axios = require('axios')
 const semver = require('semver')
+const { Transform } = require('stream')
+const { pipeline } = require('stream/promises')
 const uuidv4 = require('uuid').v4
 
 const fs = require('../libs/fsExtra')
@@ -542,7 +544,10 @@ class PluginRepositoryManager {
   }
 
   /**
-   * Extract a plugin zip, checking the number and size of its files first
+   * Extract a plugin zip, checking the number and size of its files first.
+   * The sizes in a zip are only what its maker wrote there, and node-stream-zip does not check them for entries
+   * with a data descriptor, so the bytes are counted while they are written: a small zip that unpacks to far
+   * more than it says must not fill the disk.
    *
    * @param {string} zipPath
    * @param {string} outputPath
@@ -557,7 +562,25 @@ class PluginRepositoryManager {
       if (uncompressedBytes > ZIP_MAX_UNCOMPRESSED_BYTES) {
         throw new Error(`its files are bigger than ${Math.round(ZIP_MAX_UNCOMPRESSED_BYTES / 1024 / 1024)} MB`)
       }
-      await zip.extract(null, outputPath)
+      for (const entry of entries) {
+        // node-stream-zip refused names with "..", backslashes and absolute paths when it read the entries
+        const entryPath = Path.join(outputPath, entry.name)
+        if (entry.isDirectory) {
+          await fs.ensureDir(entryPath)
+          continue
+        }
+        await fs.ensureDir(Path.dirname(entryPath))
+        let bytes = 0
+        const checkSize = new Transform({
+          transform(chunk, encoding, callback) {
+            bytes += chunk.length
+            if (bytes > entry.size) callback(new Error(`"${entry.name}" is bigger than the zip says`))
+            else callback(null, chunk)
+          }
+        })
+        await pipeline(await zip.stream(entry), checkSize, fs.createWriteStream(entryPath))
+        if (bytes !== entry.size) throw new Error(`"${entry.name}" is smaller than the zip says`)
+      }
     } catch (error) {
       throw new Error(`The plugin download is not a usable zip file: ${error.message}`)
     } finally {
