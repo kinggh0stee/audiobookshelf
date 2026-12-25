@@ -6,6 +6,7 @@ const Path = require('path')
 const fs = require('fs/promises')
 const crypto = require('crypto')
 const http = require('http')
+const fsExtra = require('../../../server/libs/fsExtra')
 const { symlinkFolder } = require('../symlinkTestUtils')
 
 const Database = require('../../../server/Database')
@@ -688,6 +689,21 @@ module.exports.onConfigSave = async (context, config) => {
       expect(calls('other', 'shutdown')).to.have.length(1)
     })
 
+    it('should not keep the code of a stopped plugin in memory', async () => {
+      await writePlugin('example', exampleManifest())
+      await PluginManager.init({ pluginsPath, enabled: true })
+      const countModules = () =>
+        Object.values(require.cache)
+          .flatMap((cachedModule) => cachedModule.children)
+          .filter((child) => child.filename?.startsWith(pluginsPath)).length
+      const running = countModules()
+      expect(running).to.be.above(0)
+      for (let i = 0; i < 3; i++) await PluginManager.reloadPlugin(PLUGIN_ID)
+      expect(countModules()).to.equal(running)
+      await PluginManager.disablePlugin(PLUGIN_ID)
+      expect(countModules()).to.equal(0)
+    })
+
     it('reloadPlugin should load changed code once it is approved again', async () => {
       await writePlugin('example', exampleManifest())
       await PluginManager.init({ pluginsPath, enabled: true })
@@ -908,6 +924,35 @@ module.exports.onConfigSave = async (context, config) => {
         expect(storage.get('missing')).to.be.undefined
       })
 
+      it('should update a value from the stored one, with no other write in between', async () => {
+        const { storage } = getContext()
+        await Promise.all([1, 2, 3].map((item) => storage.update('list', (list = []) => [...list, item])))
+        expect(storage.get('list')).to.deep.equal([1, 2, 3])
+
+        expect(await storage.update('list', async () => []).catch((e) => e.message)).to.match(/cannot be async/)
+        expect(await storage.update('list', 'text').catch((e) => e.message)).to.match(/needs a function/)
+        expect(storage.get('list')).to.deep.equal([1, 2, 3])
+        await storage.update('list', () => undefined)
+        expect(storage.getAll()).to.deep.equal({})
+      })
+
+      it('should not let code of a stopped version replace what the new version stored', async () => {
+        const { storage, events } = getContext()
+        // Not awaited: saved before the plugin starts again
+        storage.set('version', 'one')
+        await PluginManager.reloadPlugin(PLUGIN_ID)
+        const current = calls('example', 'init')[1].args[0]
+        expect(current.storage.get('version')).to.equal('one')
+        await current.storage.set('version', 'two')
+
+        // As in a timer that was not cleared, where an error would stop the server
+        await storage.set('version', 'old')
+        await storage.delete('version')
+        events.on('libraryItem.added', () => {})
+        expect((await Database.pluginModel.findByPk(PLUGIN_ID)).extraData).to.deep.equal({ version: 'two' })
+        expect(Logger.warn.args.filter(([message]) => /still ran code after it was stopped/.test(message))).to.have.length(1)
+      })
+
       it('should refuse values that are not JSON, bad keys and too much data', async () => {
         const { storage } = getContext()
         expect(await storage.set('fn', () => {}).catch((e) => e.message)).to.match(/must be JSON/)
@@ -1024,6 +1069,52 @@ module.exports.onConfigSave = async (context, config) => {
       expect(after.version).to.equal('1.0.0')
       expect(after.approvedHash).to.equal(before.approvedHash)
       expect(after.source).to.be.null
+    })
+
+    it('should keep a disabled plugin stopped when it is updated', async () => {
+      await writePlugin('example', exampleManifest())
+      await PluginManager.reloadAll()
+      await PluginManager.disablePlugin(PLUGIN_ID)
+
+      const { plugin, message } = await PluginManager.installPluginFromFolder(await writeInstallFolder(exampleManifest({ version: '2.0.0' })), { source })
+      expect(plugin.status).to.equal('disabled')
+      expect(plugin.manifest.version).to.equal('2.0.0')
+      expect(message).to.match(/still disabled/)
+      expect(calls('example', 'init')).to.have.length(1)
+
+      // The new version is approved
+      expect((await PluginManager.enablePlugin(PLUGIN_ID)).status).to.equal('running')
+    })
+
+    it('should keep the installed version when its folder cannot be moved', async () => {
+      await writePlugin('example', exampleManifest())
+      await PluginManager.reloadAll()
+      const folder = await writeInstallFolder(exampleManifest({ version: '2.0.0' }))
+      const move = fsExtra.move
+      sinon.stub(fsExtra, 'move').callsFake((from, to) => (from === Path.join(pluginsPath, 'example') ? Promise.reject(new Error('EBUSY: resource busy or locked')) : move(from, to)))
+
+      const error = await PluginManager.installPluginFromFolder(folder, { source }).catch((e) => e)
+      expect(error.status).to.equal(500)
+      expect(error.message).to.match(/so it was kept: EBUSY/)
+      const plugin = PluginManager.getLoadedPlugin(PLUGIN_ID)
+      expect(plugin.manifest.version).to.equal('1.0.0')
+      expect(plugin.status).to.equal('running')
+    })
+
+    it('should say where the installed version is when it cannot be put back', async () => {
+      await writePlugin('example', exampleManifest())
+      await PluginManager.reloadAll()
+      const folder = await writeInstallFolder(exampleManifest({ version: '2.0.0' }))
+      const move = fsExtra.move
+      sinon.stub(fsExtra, 'move').callsFake((from, to) => (to === Path.join(pluginsPath, 'example') ? Promise.reject(new Error('EBUSY: resource busy or locked')) : move(from, to)))
+
+      const error = await PluginManager.installPluginFromFolder(folder, { source }).catch((e) => e)
+      expect(error.message).to.match(/Failed to move the plugin into the plugins folder/)
+      // Shown on the Plugins page, not gone from it
+      expect(PluginManager.plugins.map((plugin) => [plugin.dirname, plugin.status])).to.deep.equal([['example', 'failed']])
+      const [backupName] = (await fs.readdir(pluginsPath)).filter((name) => name.startsWith('.backup-'))
+      expect(Logger.error.args.some(([message]) => message.includes(backupName) && message.includes('move them to'))).to.be.true
+      expect((await Database.pluginModel.findByPk(PLUGIN_ID)).version).to.equal('1.0.0')
     })
 
     it('should keep a new plugin that fails to start and say why', async () => {

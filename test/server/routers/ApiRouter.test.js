@@ -5,23 +5,43 @@ const express = require('express')
 
 const ApiRouter = require('../../../server/routers/ApiRouter')
 const BackupController = require('../../../server/controllers/BackupController')
+const PluginController = require('../../../server/controllers/PluginController')
 const ApiCacheManager = require('../../../server/managers/ApiCacheManager')
 const PluginManager = require('../../../server/managers/PluginManager')
 const Auth = require('../../../server/Auth')
 const Logger = require('../../../server/Logger')
 
 const USERS = {
+  user: { id: 'user-id', username: 'user', isAdminOrUp: false, isRoot: false },
   admin: { id: 'admin-id', username: 'admin', isAdminOrUp: true, isRoot: false },
   root: { id: 'root-id', username: 'root', isAdminOrUp: true, isRoot: true }
 }
 
+// What the checks before plugin routes guard, and routes that must reach it: [method, path, who can use it]
+const PLUGIN_ROUTES = [
+  ['GET', '/plugins', 'admin'],
+  ['GET', '/plugins/extensions', 'user'],
+  ['POST', '/plugins/install', 'root'],
+  ['POST', '/plugins/p1/config', 'admin'],
+  ['POST', '/plugins/p1/enable', 'root'],
+  ['DELETE', '/plugins/p1', 'root'],
+  ['POST', '/plugins/p1/action', 'user'],
+  ['GET', '/plugins/p1/panels/info', 'user'],
+  ['POST', '/plugins/p1/user-config', 'user'],
+  ['POST', '/plugins/p1/jobs/sync/run', 'admin'],
+  // Each route in a plugin's manifest says who can use it, which handleRoute checks. Its path can look like another route.
+  ['GET', '/plugins/p1/routes/jobs/sync/run', 'user'],
+  ['DELETE', '/plugins/p1/routes', 'user']
+]
+const PLUGIN_HANDLERS = ['getAll', 'getExtensions', 'install', 'updateConfig', 'enable', 'uninstall', 'runAction', 'getPanel', 'updateUserConfig', 'runJob', 'handleRoute']
+
 describe('ApiRouter', () => {
-  describe('routes that could let an admin log in as the root user', () => {
+  describe('routes for plugins, and routes that could let an admin log in as the root user', () => {
     let server
     let baseUrl
 
     /**
-     * @param {'admin'|'root'} username
+     * @param {'user'|'admin'|'root'} username
      * @param {string} method
      * @param {string} path
      * @returns {Promise<number>} the response status
@@ -43,6 +63,8 @@ describe('ApiRouter', () => {
       sinon.stub(BackupController, 'create').callsFake((req, res) => res.sendStatus(200))
       sinon.stub(BackupController, 'download').callsFake((req, res) => res.sendStatus(200))
 
+      for (const name of PLUGIN_HANDLERS) sinon.stub(PluginController, name).callsFake((req, res) => res.sendStatus(200))
+
       const apiRouter = new ApiRouter({
         auth: new Auth(),
         apiCacheManager: new ApiCacheManager(),
@@ -63,6 +85,25 @@ describe('ApiRouter', () => {
     afterEach(async () => {
       sinon.restore()
       await new Promise((resolve) => server.close(resolve))
+    })
+
+    it('should check who can use each plugin route', async () => {
+      sinon.stub(PluginManager, 'enabled').value(true)
+      // Finds the plugin for routes with an id
+      sinon.stub(PluginManager, 'getPlugin').returns({ manifest: { id: 'p1', name: 'p1' }, status: 'running' })
+      const roles = ['user', 'admin', 'root']
+      for (const [method, path, minimumRole] of PLUGIN_ROUTES) {
+        for (const role of roles) {
+          expect(await requestAs(role, method, path), `${role} ${method} ${path}`).to.equal(roles.indexOf(role) >= roles.indexOf(minimumRole) ? 200 : 403)
+        }
+      }
+      for (const name of PLUGIN_HANDLERS) expect(PluginController[name].called, name).to.equal(true)
+    })
+
+    it('should not have plugin routes while plugins are off', async () => {
+      sinon.stub(PluginManager, 'enabled').value(false)
+      for (const [method, path] of PLUGIN_ROUTES) expect(await requestAs('root', method, path), `${method} ${path}`).to.equal(404)
+      for (const name of PLUGIN_HANDLERS) expect(PluginController[name].called, name).to.equal(false)
     })
 
     it('should only let the root user create, download, restore or upload backups, or change their folder, while plugins are on', async () => {

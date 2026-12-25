@@ -9,7 +9,8 @@ const RssFeedManager = require('../managers/RssFeedManager')
 const STORAGE_MAX_LENGTH = 1024 * 1024
 const STORAGE_KEY_MAX_LENGTH = 200
 
-const isPlainObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value)
+/** Plugins that were told that they still run after they were stopped */
+const stoppedRuns = new WeakSet()
 
 /**
  * @typedef {import('../managers/PluginManager').PluginEntry} PluginEntry
@@ -147,6 +148,7 @@ function createUserStorageApi(manager, entry, userId, record) {
         userData.storage = snapshot
         userData.changed('storage', true)
       })
+    }
   })
 }
 
@@ -170,6 +172,23 @@ function toPlainUser(user) {
 function createPluginApiV1(manager, entry, extra = {}) {
   const { manifest } = entry
   const prefix = `[Plugin:${manifest.name}]`
+  const { runId } = entry
+
+  /**
+   * Code of a plugin inside the server goes on after it was stopped, for example a timer that it did not clear.
+   * Its writes would replace what the new version of the plugin stored, so they are left out. They do not throw,
+   * because an error in a timer stops the server.
+   *
+   * @returns {boolean}
+   */
+  const isStopped = () => {
+    if (entry.runId === runId) return false
+    if (!stoppedRuns.has(entry)) {
+      stoppedRuns.add(entry)
+      Logger.warn(`[PluginManager] Plugin "${manifest.name}" still ran code after it was stopped. What it stores is not saved. Stop its timers and other work in "shutdown", or restart the server.`)
+    }
+    return true
+  }
 
   const getStorage = () => (isPlainObject(entry.instance?.extraData) ? entry.instance.extraData : {})
 
@@ -190,7 +209,7 @@ function createPluginApiV1(manager, entry, extra = {}) {
     },
     events: {
       names: manager.eventNames,
-      on: (name, handler) => manager.subscribe(entry, name, handler)
+      on: (name, handler) => (isStopped() ? () => {} : manager.subscribe(entry, name, handler))
     },
     storage: createStorageApi({
       read: getStorage,
@@ -201,6 +220,7 @@ function createPluginApiV1(manager, entry, extra = {}) {
           entry.instance.changed('extraData', true)
           await entry.instance.save()
         })
+      }
     }),
     getConfig: () => structuredClone(isPlainObject(entry.instance?.config) ? entry.instance.config : {}),
     libraryItems: {

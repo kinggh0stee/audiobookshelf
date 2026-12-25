@@ -60,7 +60,7 @@ Plugins installed from a repository by the root user are approved when they are 
 
 - **Reload** stops a plugin, reads its files again and starts it. Use it after changing a plugin's files.
 - **Reload All** does the same for every plugin, and finds plugin folders that were added or removed.
-- **Disable** stops a plugin. It stays stopped until it is enabled again.
+- **Disable** stops a plugin. It stays stopped until it is enabled again, also when it is updated.
 - **Uninstall** stops a plugin and deletes its folder. Its settings and stored data are kept, so installing it again brings them back, unless you choose to delete them too.
 
 ### Backups and authentication settings
@@ -73,7 +73,14 @@ While plugins are on, only the root user can create, download, restore or upload
 
 Admins can still see the list of backups and delete backups.
 
-A restore keeps which plugins are approved and enabled, where they were installed from, and the list of plugin repositories, as they were before the restore. Plugin settings and stored data come from the backup. A plugin that was not in the database before the restore needs approval again. After the restore, all plugins are stopped and started again.
+For the same reason, while plugins are on:
+
+- Only the root user can change which other sites can use the server's API (`allowedOrigins`) and whether other sites can show Audiobookshelf in a frame (`allowIframe`).
+- Files in a library that browsers could show as a web page, like HTML and SVG files, are always downloaded. Users who can upload could otherwise send the root user a link to a page that acts as them.
+
+None of this applies while plugins are off, so an admin could have used it before you turned plugins on. If your server has admins you do not fully trust, check the users and the authentication settings first.
+
+A restore keeps which plugins are approved and enabled, where they were installed from, and the list of plugin repositories, as they were before the restore. Plugin settings and stored data come from the backup. A plugin that was installed after the backup was made keeps running, but starts with its default settings and no stored data. A plugin that was not in the database before the restore needs approval again. All plugins are stopped during the restore and started again after it, also when it fails.
 
 ### Development plugins folder
 
@@ -115,7 +122,7 @@ See [`repository.example.json`](repository.example.json).
         {
           "version": "1.0.0",
           "apiVersion": 1,
-          "requiredServerVersion": ">=3.1.0",
+          "requiredServerVersion": ">=3.0.0",
           "downloadUrl": "releases/example-plugin-1.0.0.zip",
           "sha256": "9f2c…",
           "changelog": "First release",
@@ -159,7 +166,7 @@ The zip holds the plugin folder's files, with `manifest.json` and `index.js` eit
 | Files in a zip             | 10,000            |
 | Size of the files in a zip | 300 MB            |
 
-Downloads follow up to 5 redirects. An https index that redirects to http is refused. Zips can be served over http, because the sha256 from the index protects them. Zip entries with `..` or absolute paths are refused, and symlinks in a zip are not created.
+Downloads follow up to 5 redirects. An https index is refused when any of its redirects goes to http. Zips can be served over http, because the sha256 from the index protects them. Zip entries with `..` or absolute paths, or that unpack to another size than the zip says, are refused, and symlinks in a zip are not created.
 
 ## Writing a plugin
 
@@ -184,7 +191,7 @@ example-plugin/
   "description": "What the plugin does",
   "repositoryUrl": "https://github.com/you/abs-example-plugin",
   "documentationUrl": "https://github.com/you/abs-example-plugin#readme",
-  "requiredServerVersion": ">=3.1.0",
+  "requiredServerVersion": ">=3.0.0",
   "config": {
     "description": "Shown above the settings form",
     "formFields": []
@@ -519,20 +526,20 @@ module.exports.init = async (context) => {
 
 Plugins without `apiVersion`, like the ones written for the first proposal in discussion #3744, get server internals instead of the plugin API. They keep working, but they use parts of the server that can change in any release, so new plugins should use version 1. Version 0 plugins can only use `config`, and extensions with the `item.detail.actions` target.
 
-| Property          | Description                                                                                                                                                                    |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Logger`          | Server logger (`Logger.info`, `Logger.warn`, `Logger.error`, `Logger.debug`)                                                                                                   |
-| `Database`        | Server database, e.g. `Database.libraryItemModel`, `Database.mediaProgressModel` (Sequelize models)                                                                            |
-| `SocketAuthority` | Emit socket events to clients                                                                                                                                                  |
-| `TaskManager`     | Show tasks in the web client                                                                                                                                                   |
-| `ShareManager`    | Media item shares                                                                                                                                                              |
-| `RssFeedManager`  | RSS feeds                                                                                                                                                                      |
-| `PodcastManager`  | Podcast episode downloads                                                                                                                                                      |
-| `pluginInstance`  | The plugin's Sequelize record. `pluginInstance.config` holds the settings. `pluginInstance.extraData` is free storage for the plugin; set it and call `pluginInstance.save()`. |
-| `manifest`        | The validated manifest                                                                                                                                                         |
-| `pluginPath`      | Absolute path of the plugin folder                                                                                                                                             |
-| `user`            | `onAction` only: the user who ran the action (Sequelize record)                                                                                                                |
-| `libraryItem`     | `onAction` only, for `item.*` targets: the library item (Sequelize record)                                                                                                     |
+| Property          | Description                                                                                                                                                                                                                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Logger`          | Server logger (`Logger.info`, `Logger.warn`, `Logger.error`, `Logger.debug`)                                                                                                                                                                                                               |
+| `Database`        | Server database, e.g. `Database.libraryItemModel`, `Database.mediaProgressModel` (Sequelize models)                                                                                                                                                                                        |
+| `SocketAuthority` | Emit socket events to clients                                                                                                                                                                                                                                                              |
+| `TaskManager`     | Show tasks in the web client                                                                                                                                                                                                                                                               |
+| `ShareManager`    | Media item shares                                                                                                                                                                                                                                                                          |
+| `RssFeedManager`  | RSS feeds                                                                                                                                                                                                                                                                                  |
+| `PodcastManager`  | Podcast episode downloads                                                                                                                                                                                                                                                                  |
+| `pluginInstance`  | The plugin's Sequelize record. `pluginInstance.config` holds the settings. `pluginInstance.extraData` is free storage for the plugin: set it to a **new** object and call `pluginInstance.save()`. A change inside the object it already has, like `extraData.list.push(1)`, is not saved. |
+| `manifest`        | The validated manifest                                                                                                                                                                                                                                                                     |
+| `pluginPath`      | Absolute path of the plugin folder                                                                                                                                                                                                                                                         |
+| `user`            | `onAction` only: the user who ran the action (Sequelize record)                                                                                                                                                                                                                            |
+| `libraryItem`     | `onAction` only, for `item.*` targets: the library item (Sequelize record)                                                                                                                                                                                                                 |
 
 Sequelize hooks that a version 0 plugin adds in `init`, for example on `Database.mediaProgressModel`, are not removed when the plugin stops. Remove them in `shutdown`, or use version 1 and server events.
 
