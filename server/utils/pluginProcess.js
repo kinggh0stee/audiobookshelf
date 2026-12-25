@@ -8,6 +8,81 @@ const HOST_PATH = Path.join(__dirname, 'pluginHost.js')
 const MAX_LOG_MESSAGE_LENGTH = 10000
 const LOG_LEVELS = ['debug', 'info', 'warn', 'error']
 
+// Messages between the server and the plugin process travel over a dedicated pipe with our own
+// length-prefixed framing (4-byte big-endian length, then UTF-8 JSON), instead of Node's built-in
+// IPC channel. A plugin can write raw bytes to any of its own file descriptors, and Node's IPC
+// parser calls JSON.parse with no try/catch inside the channel read, so one malformed line there
+// crashes the whole server. Our reader parses in a try/catch and treats any framing fault as a
+// reason to kill just that one plugin process.
+const MESSAGE_HEADER_BYTES = 4
+const MAX_MESSAGE_BYTES = 8 * 1024 * 1024
+/** The server stops reading messages from a plugin while this many of its API calls are running */
+const MAX_RUNNING_API_CALLS = 50
+/** The process is killed when this much waits for it to read, because the server keeps it in memory */
+const MAX_UNREAD_BYTES = 128 * 1024 * 1024
+
+/**
+ * @param {Object} message
+ * @returns {Buffer}
+ */
+function frameMessage(message) {
+  const body = Buffer.from(JSON.stringify(message), 'utf8')
+  const header = Buffer.allocUnsafe(MESSAGE_HEADER_BYTES)
+  header.writeUInt32BE(body.length, 0)
+  return Buffer.concat([header, body])
+}
+
+/**
+ * A reader for length-prefixed JSON messages. Feed it chunks; it calls onMessage for each whole
+ * message and onError once on any framing fault (oversized or non-JSON), after which it stops.
+ *
+ * @param {(message: *) => void} onMessage
+ * @param {(error: Error) => void} onError
+ * @returns {(chunk: Buffer) => void}
+ */
+function createMessageReader(onMessage, onError) {
+  const header = Buffer.alloc(MESSAGE_HEADER_BYTES)
+  /** @type {Buffer|null} the message being read, null while its header is read */
+  let body = null
+  /** Bytes of the header or the message that are filled in */
+  let filled = 0
+  let broken = false
+
+  const fail = (error) => {
+    broken = true
+    body = null
+    onError(error)
+  }
+
+  return (chunk) => {
+    let position = 0
+    while (!broken && position < chunk.length) {
+      const target = body || header
+      const copied = chunk.copy(target, filled, position)
+      position += copied
+      filled += copied
+      if (filled < target.length) return
+      filled = 0
+
+      if (!body) {
+        const bodyLength = header.readUInt32BE(0)
+        if (bodyLength < 1 || bodyLength > MAX_MESSAGE_BYTES) return fail(new Error(`message of ${bodyLength} bytes, the limit is ${MAX_MESSAGE_BYTES} bytes`))
+        body = Buffer.allocUnsafe(bodyLength)
+        continue
+      }
+
+      let message
+      try {
+        message = JSON.parse(body.toString('utf8'))
+      } catch (error) {
+        return fail(error)
+      }
+      body = null
+      onMessage(message)
+    }
+  }
+}
+
 const isPlainObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value)
 
 /** The plugin process failed to start, exited or stopped answering */
@@ -90,9 +165,21 @@ class PluginProcess extends EventEmitter {
 
     try {
       const ready = waitFor('ready')
-      this.child = fork(HOST_PATH, [], { execArgv, env, cwd, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'json' })
-      this.child.on('message', (message) => this.handleMessage(message))
-      this.child.on('error', (error) => this.options.log('error', `Plugin process error: ${error.message}`))
+      // fork needs the ipc slot (fd 3), but the plugin host closes that channel at startup so raw
+      // bytes written to it cannot crash the server. fd 4 is a dedicated pipe for our framed messages
+      // (see frameMessage); stdout/stderr stay for the plugin's logs.
+      this.child = fork(HOST_PATH, [], { execArgv, env, cwd, stdio: ['ignore', 'pipe', 'pipe', 'ipc', 'pipe'] })
+      this.channel = this.child.stdio[4]
+      const readMessages = createMessageReader(
+        (message) => this.handleMessage(message),
+        (error) => {
+          this.options.log('error', `Plugin process sent a malformed message: ${error.message}`, 'server')
+          this.kill('it sent a malformed message')
+        }
+      )
+      this.channel.on('data', readMessages)
+      this.channel.on('error', (error) => this.options.log('error', `Plugin message channel error: ${error.message}`, 'server'))
+      this.child.on('error', (error) => this.options.log('error', `Plugin process error: ${error.message}`, 'server'))
       this.child.on('exit', (code, signal) => this.handleExit(code, signal))
       this.forwardOutput(this.child.stdout, 'info')
       this.forwardOutput(this.child.stderr, 'warn')
@@ -149,7 +236,7 @@ class PluginProcess extends EventEmitter {
    * @returns {boolean} false if the process is not running
    */
   send(message) {
-    if (!this.child || this.exited || !this.child.connected) return false
+    if (!this.child || this.exited || !this.channel || this.channel.destroyed || !this.channel.writable) return false
     try {
       this.child.send(message)
       return true
