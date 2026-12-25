@@ -311,7 +311,8 @@ function createPluginTester(plugin, options = {}) {
       storage: createStorage(storage),
       getConfig: () => structuredClone(config),
       libraryItems: {
-        get: async (id) => {
+        get: async (id, options) => {
+          if (options !== undefined && !isPlainObject(options)) throw new Error('The options of libraryItems.get must be an object, like { userId: context.user.id }')
           requirePermission('libraryItems')
           return typeof id === 'string' && libraryItems.has(id) ? structuredClone(libraryItems.get(id)) : null
         }

@@ -22,11 +22,12 @@ Plugins are off by default. To turn them on, set the environment variable `ALLOW
 
 When plugins are on, admins see a **Plugins** page in the settings of the web client. The web client screens are a separate change in [audiobookshelf-client-react](https://github.com/audiobookshelf/audiobookshelf-client-react). Without them, plugins are managed with the [HTTP API](#http-api).
 
-| Environment variable     | Description                                                                                                     |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `ALLOW_PLUGINS`          | `1` turns plugins on                                                                                            |
-| `DEV_PLUGINS_PATH`       | A second plugins folder, for plugin development. See [Development plugins folder](#development-plugins-folder). |
-| `PLUGIN_MEMORY_LIMIT_MB` | Memory limit of each plugin process, in MB. Defaults to `512`. See [The plugin process](#the-plugin-process).   |
+| Environment variable        | Description                                                                                                                  |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `ALLOW_PLUGINS`             | `1` turns plugins on                                                                                                         |
+| `DEV_PLUGINS_PATH`          | A second plugins folder, for plugin development. See [Development plugins folder](#development-plugins-folder).              |
+| `ALLOW_UNSANDBOXED_PLUGINS` | `1` runs plugins that should be isolated on servers that cannot isolate them. See [The plugin process](#the-plugin-process). |
+| `PLUGIN_MEMORY_LIMIT_MB`    | Memory limit of each plugin process, in MB. Defaults to `512`. See [The plugin process](#the-plugin-process).                |
 
 ## Managing plugins
 
@@ -67,7 +68,7 @@ Plugins installed from a repository by the root user are approved when they are 
 
 - **Reload** stops a plugin, reads its files again and starts it. Use it after changing a plugin's files.
 - **Reload All** does the same for every plugin, and finds plugin folders that were added or removed.
-- **Disable** stops a plugin. It stays stopped until it is enabled again.
+- **Disable** stops a plugin. It stays stopped until it is enabled again, also when it is updated.
 - **Uninstall** stops a plugin and deletes its folder. Its settings and stored data are kept, so installing it again brings them back, unless you choose to delete them too.
 
 ### Backups and authentication settings
@@ -80,7 +81,14 @@ While plugins are on, only the root user can create, download, restore or upload
 
 Admins can still see the list of backups and delete backups.
 
-A restore keeps which plugins are approved and enabled, where they were installed from, and the list of plugin repositories, as they were before the restore. Plugin settings and stored data come from the backup. A plugin that was not in the database before the restore needs approval again. After the restore, all plugins are stopped and started again.
+For the same reason, while plugins are on:
+
+- Only the root user can change which other sites can use the server's API (`allowedOrigins`) and whether other sites can show Audiobookshelf in a frame (`allowIframe`).
+- Files in a library that browsers could show as a web page, like HTML and SVG files, are always downloaded. Users who can upload could otherwise send the root user a link to a page that acts as them.
+
+None of this applies while plugins are off, so an admin could have used it before you turned plugins on. If your server has admins you do not fully trust, check the users and the authentication settings first.
+
+A restore keeps which plugins are approved and enabled, where they were installed from, and the list of plugin repositories, as they were before the restore. Plugin settings and stored data come from the backup. A plugin that was installed after the backup was made keeps running, but starts with its default settings and no stored data. A plugin that was not in the database before the restore needs approval again. All plugins are stopped during the restore and started again after it, also when it fails.
 
 ### Development plugins folder
 
@@ -130,7 +138,7 @@ See [`repository.example.json`](repository.example.json).
         {
           "version": "1.0.0",
           "apiVersion": 1,
-          "requiredServerVersion": ">=3.1.0",
+          "requiredServerVersion": ">=3.0.0",
           "downloadUrl": "releases/example-plugin-1.0.0.zip",
           "sha256": "9f2c…",
           "permissions": { "network": ["api.example.com"] },
@@ -176,7 +184,7 @@ The zip holds the plugin folder's files, with `manifest.json` and `index.js` eit
 | Files in a zip             | 10,000            |
 | Size of the files in a zip | 300 MB            |
 
-Downloads follow up to 5 redirects. An https index that redirects to http is refused. Zips can be served over http, because the sha256 from the index protects them. Zip entries with `..` or absolute paths are refused, and symlinks in a zip are not created.
+Downloads follow up to 5 redirects. An https index is refused when any of its redirects goes to http. Zips can be served over http, because the sha256 from the index protects them. Zip entries with `..` or absolute paths, or that unpack to another size than the zip says, are refused, and symlinks in a zip are not created.
 
 ## Isolation and permissions
 
@@ -191,17 +199,19 @@ Plugins for plugin API version 1 run in their own Node.js process, one for each 
 }
 ```
 
-| Permission     | Lets the plugin                                                                                                                      |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `network`      | Connect to these hosts, see [Network](#network)                                                                                      |
-| `events`       | Handle these [server events](#server-events)                                                                                         |
-| `libraryItems` | Read any library item with `context.libraryItems.get`                                                                                |
-| `users`        | Look up any user with `context.users.get`                                                                                            |
-| `fullAccess`   | Run inside the server process, with `context.internals` and full access to the database, the file system and the network. See below. |
+| Permission     | Lets the plugin                                                                                                                                                                   |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `network`      | Connect to these hosts, see [Network](#network)                                                                                                                                   |
+| `events`       | Handle these [server events](#server-events)                                                                                                                                      |
+| `libraryItems` | Read any library item with `context.libraryItems.get`                                                                                                                             |
+| `users`        | Look up any user with `context.users.get`. Without it, a plugin still gets the id, username and account type of users who saved settings for it, and of the user a hook runs for. |
+| `fullAccess`   | Run inside the server process, with `context.internals` and full access to the database, the file system and the network. See below.                                              |
 
 Without permissions, a plugin can use its own settings and storage, the settings and storage it keeps for each user, and its data folder. Hooks also get the user who ran an action, opened a page or sent a request, and what an extension was used on, whatever the permissions.
 
 A plugin that needs something the plugin API does not offer, such as `context.internals`, asks for `"fullAccess": true` and runs inside the server, as plugins for API version 0 always do. Full access includes every other permission. Plugins that run inside the server can stop the server, for example with an unhandled promise rejection or a loop that never ends, and see everything the server can.
+
+Some things a plugin returns make the server or a browser connect somewhere, whatever its `network` permission says: the server downloads the `cover` of a match from a [metadata provider](#metadata-providers) and browsers show it, and panels and pages can have links that a user can click. A plugin could put data it has in such an address. So the `network` permission limits what a plugin can do on its own, but it does not prove that nothing leaves the server.
 
 When a plugin asks for something it has no permission for, the call throws an error that names the permission, so plugin authors find out while testing.
 
@@ -210,10 +220,11 @@ When a plugin asks for something it has no permission for, the call throws an er
 - **Files**: the process can only read the plugin's folder and its data folder, `{metadata}/plugins/.data/{plugin id}`, and only write its data folder. It cannot start other processes or worker threads, or load native addons. These limits come from the Node.js [permission model](https://nodejs.org/api/permissions.html). The data folder is the process's working directory and `HOME`, and `context.plugin.dataPath` holds its path. Its `tmp` folder is the temporary folder, emptied each time the plugin starts. The data folder is kept when the plugin is updated or uninstalled, unless its data is deleted too.
 - **Environment**: the process gets `NODE_ENV`, `TZ`, `LANG` and `LC_ALL`, and none of the server's other environment variables. On Windows it also gets `SystemRoot`, `windir` and `SystemDrive`, with `USERPROFILE`, `HOMEDRIVE` and `HOMEPATH` set to its data folder, and an empty `PATH`, `USERNAME`, `USERDOMAIN` and `LOGONSERVER`, because Node.js would otherwise copy those from the server.
 - **Memory**: each process can use up to 512 MB of JavaScript memory. `PLUGIN_MEMORY_LIMIT_MB` changes the limit for all plugins.
-- **Logs**: what the plugin writes to `context.log`, and to `console`, is written to the server log with the plugin's name.
+- **Logs**: what the plugin writes to `context.log`, and to `console`, is written to the server log with the plugin's name. Lines are cut at 10,000 characters. After 1,000 lines or 500,000 characters within a minute, the rest of that minute is left out, and the log says how many lines were.
+- **API calls**: the server runs at most 50 calls from a plugin at the same time. More calls wait.
 - **Stopping**: when the plugin stops, the server calls `shutdown`, then ends the process. Its timers and connections end with it.
 
-> The permission model is not available when the server runs from the single-file executable that `pkg` builds. The Plugins page then warns that plugin processes can read and write the same files as the server, and start processes. They still cannot see the server's environment, and the network limits still apply.
+> The permission model is not available when the server runs from the single-file executable that `pkg` builds, as in the Windows and Debian packages. Nothing then stops a plugin's process from reading the server's files, starting other processes or getting around the network limits, so plugins that should run in their own process do not start there. Run the server with Docker or Node.js to use them. If you trust your plugins with everything the server can access, set `ALLOW_UNSANDBOXED_PLUGINS=1` to run them anyway.
 
 #### Crashes
 
@@ -239,7 +250,7 @@ Hosts are checked when the plugin opens a connection, with `fetch`, `http`, `htt
 
 ## Writing a plugin
 
-The quickest start is a copy of the starter plugin, see [Tools for plugin authors](#tools-for-plugin-authors). These examples work and are tested:
+The quickest start is [`create-plugin.js`](#create-a-plugin), which copies the starter plugin and gives it its own `id`. A copy made by hand needs a new `id` too: a server runs only one plugin with the same `id`. These examples work and are tested:
 
 | Example                                                          | Shows                                                                                                                                                       |
 | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -268,7 +279,7 @@ example-plugin/
   "description": "What the plugin does",
   "repositoryUrl": "https://github.com/you/abs-example-plugin",
   "documentationUrl": "https://github.com/you/abs-example-plugin#readme",
-  "requiredServerVersion": ">=3.1.0",
+  "requiredServerVersion": ">=3.0.0",
   "permissions": { "network": ["api.example.com"] },
   "config": {
     "description": "Shown above the settings form",
@@ -467,11 +478,7 @@ module.exports.onPage = async (context, pageName, request) => {
 
 module.exports.onPageAction = async (context, pageName, actionName, data) => {
   if (actionName === 'resolve') {
-    const reports = context.storage.get('reports') || []
-    await context.storage.set(
-      'reports',
-      reports.filter((r) => r.id !== data.rowId)
-    )
+    await context.storage.update('reports', (reports = []) => reports.filter((r) => r.id !== data.rowId))
     return { message: 'Report resolved' }
   }
   if (actionName === 'resolveAll') {
@@ -513,7 +520,7 @@ Values in tables and tiles can be strings, numbers, booleans or `null`. A page c
 
 `schedule` is a cron expression with 5 fields (minute, hour, day of month, month, day of week), in the server's time zone. The server calls `onJob(context, jobName)` on the schedule while the plugin runs. If the job is still running when it is due again, that run is skipped. A plugin can have up to 20 jobs.
 
-The plugin settings page lists the jobs with their schedule, next run and last run, and admins can run a job at once with "Run now". Return `{ message }` or `{ error }`: it is shown as the result of the last run. A job can run for up to an hour; then `context.signal` aborts and the run is marked as failed.
+The plugin settings page lists the jobs with their schedule, next run and last run, and admins can run a job at once with "Run now". Return `{ message }` or `{ error }`: it is shown as the result of the last run. A job can run for up to an hour; then `context.signal` aborts and the run is marked as failed. A job that ignores the signal goes on, and it does not start again until it is done, so two runs never do the same work at once. **Reload** stops it, if the plugin runs in its own process.
 
 ### API routes
 
@@ -532,7 +539,7 @@ Plugins can answer HTTP requests under `/api/plugins/{plugin id}/routes/...`, fo
 | `path`   | yes      | `/`, or segments that each start with `/`: letters, numbers, `-`, `_`, `.` and `~`, or a `:name` parameter.      |
 | `access` | no       | Who can call the route: `user` (every signed-in user), `admin` (admins and root) or `root`. Defaults to `admin`. |
 
-Requests need a signed-in user or an API key (Settings > API Keys), like the rest of the API. Routes are matched in the order of the manifest, and a plugin can have up to 50.
+Requests need a signed-in user or an API key (Settings > API Keys), like the rest of the API. Routes are matched in the order of the manifest, so put `/items/export` before `/items/:id`: a route that an earlier one hides is refused. A plugin can have up to 50. A route with `"access": "user"` has to check [what the user can see](#what-users-can-see-and-do) itself.
 
 The server calls `onRequest(context, request)`, with `context.user` set to the user who sent the request. `request` is `{ method, path, route, params, query, body, headers }`: `route` is the matched `path` from the manifest, `params` the values of its `:name` parameters, and `body` the parsed JSON or form body (`{}` when the request has none). The caller's credentials are left out: the `Authorization`, `Cookie`, `X-Refresh-Token` and `Proxy-Authorization` headers, and the `token` query parameter.
 
@@ -579,6 +586,8 @@ Every text in the manifest can have a translation key next to it: `labelKey` for
 }
 ```
 
+Everyone who can use some part of the plugin gets all its translations for their language, also the ones for admin settings and pages. Do not put anything private in them.
+
 The web client shows the text in the language the user chose. For a language with a region, such as `de-at`, it falls back to the language without region (`de`), then to the text in the manifest. Language codes are those of the web client, in lower case. Keys start with a letter and contain letters, numbers, `.`, `_` and `-`. `localization` can be at most 256 KB of JSON. Metadata provider labels, plugin names, and text that hooks return are not translated.
 
 ### index.js
@@ -621,7 +630,9 @@ A plugin must export the hooks its manifest needs: `onAction` for action extensi
 
 When a hook times out or the plugin stops, `context.signal` aborts. Pass it to `fetch` and other calls that take an `AbortSignal`, so they stop too. The plugin's own code keeps running after a time limit: the server only stops waiting for it.
 
-When a plugin stops, its event handlers and scheduled jobs are removed for you, and the process of a plugin that runs in its own process ends. A plugin that runs inside the server must stop its own timers and close its connections in `shutdown`, or they keep running in the server after the plugin was disabled or updated.
+When a plugin stops, its event handlers and scheduled jobs are removed for you, and the process of a plugin that runs in its own process ends. A plugin that runs inside the server must stop its own timers and close its connections in `shutdown`, or they keep running in the server after the plugin was disabled or updated. That also goes for hooks it added to the models in `internals.Database`, listeners on `internals.SocketAuthority` and servers it started. So for these plugins **Disable** and **Uninstall** only stop what `shutdown` stops; restart the server to be sure. What such leftover code stores with `context.storage` or `userStorage` is not saved, and the server logs a warning, so an old version cannot replace what the new one stored.
+
+An `init` that fails or takes too long is not undone either: `shutdown` is not called, and in a plugin that runs inside the server, timers and hooks that `init` already set up keep running. Do what can fail first, and set up timers last.
 
 If a hook or an event handler throws, the error is logged and the plugin keeps running. Errors from code that runs outside hooks and event handlers, such as a timer or a promise you do not await, are not caught for you. Catch them yourself: an unhandled promise rejection ends the plugin's process, which is [restarted](#crashes). In a plugin that runs inside the server, **it stops the server.**
 
@@ -631,29 +642,37 @@ Hooks of plugins that run in their own process get and return plain JSON: values
 
 Plugins with `"apiVersion": 1` in their manifest get this `context` in every hook. It only changes with a new API version, except `internals`. Functions that read or write the database return promises.
 
-| Property                                                                  | Description                                                                                                                                                                                                  |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `apiVersion`                                                              | `1`                                                                                                                                                                                                          |
-| `plugin`                                                                  | `{ id, name, version, path, isDev, dataPath }`. `dataPath` is the plugin's [data folder](#the-plugin-process).                                                                                               |
-| `log.debug()`, `info()`, `warn()`, `error()`                              | Write to the server log, prefixed with the plugin name                                                                                                                                                       |
-| `events.on(name, handler)`                                                | Run `handler(payload)` after a [server event](#server-events) in `permissions.events`. Returns a function that removes the handler. Only while the plugin starts or runs.                                    |
-| `events.names`                                                            | The names of all server events                                                                                                                                                                               |
-| `storage.get(key)`                                                        | A copy of the stored value, or `undefined`                                                                                                                                                                   |
-| `storage.set(key, value)`                                                 | Store a JSON value (string, number, boolean, null, array or object). Returns a promise. `undefined` deletes the key.                                                                                         |
-| `storage.delete(key)`, `storage.getAll()`                                 | Delete a key; get a copy of all stored values                                                                                                                                                                |
-| `getConfig()`                                                             | A copy of the saved settings, passwords included                                                                                                                                                             |
-| `libraryItems.get(id)`                                                    | The library item as the API returns it, or `null`. Needs the `libraryItems` permission.                                                                                                                      |
-| `users.get(id)`                                                           | `{ id, username, type, isActive }`, or `null`. Needs the `users` permission.                                                                                                                                 |
-| `users.getConfig(userId)`                                                 | The user's [settings](#settings-for-each-user) for the plugin, with defaults, or `null` for an unknown user                                                                                                  |
-| `users.listWithConfig()`                                                  | `[{ user: { id, username, type }, config }]` for the active users who saved settings for the plugin                                                                                                          |
-| `users.storage(userId)`                                                   | Storage for the user, with the same functions as `storage`. Throws for an unknown user.                                                                                                                      |
-| `signal`                                                                  | In hooks: an `AbortSignal` that aborts when the hook times out or the plugin stops                                                                                                                           |
-| `user`                                                                    | In `onAction`, `onPanel`, `onRequest`, `onUserConfigSave`, `onPage` and `onPageAction`: `{ id, username, type }` of the user                                                                                 |
-| `userConfig`, `userStorage`                                               | With `user`: that user's settings for the plugin and their storage                                                                                                                                           |
-| `libraryItem`, `episode`, `library`, `series`, `libraryItemIds`, `author` | In `onAction` and `onPanel`: what the extension is used on, see the [targets](#extensions)                                                                                                                   |
-| `internals`                                                               | Only with the `fullAccess` permission: `{ Logger, Database, SocketAuthority, TaskManager, ShareManager, RssFeedManager, PodcastManager }`. Server internals: **not** stable, they can change in any release. |
+| Property                                                                  | Description                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apiVersion`                                                              | `1`                                                                                                                                                                                                                                     |
+| `plugin`                                                                  | `{ id, name, version, path, isDev, dataPath }`. `dataPath` is the plugin's [data folder](#the-plugin-process).                                                                                                                          |
+| `log.debug()`, `info()`, `warn()`, `error()`                              | Write to the server log, prefixed with the plugin name                                                                                                                                                                                  |
+| `events.on(name, handler)`                                                | Run `handler(payload)` after a [server event](#server-events) in `permissions.events`. Returns a function that removes the handler. Only while the plugin starts or runs.                                                               |
+| `events.names`                                                            | The names of all server events                                                                                                                                                                                                          |
+| `storage.get(key)`                                                        | A copy of the stored value, or `undefined`                                                                                                                                                                                              |
+| `storage.set(key, value)`                                                 | Store a JSON value (string, number, boolean, null, array or object). Returns a promise. `undefined` deletes the key.                                                                                                                    |
+| `storage.update(key, fn)`                                                 | Store what `fn(value)` returns, where `value` is the stored value, with no other write in between. `fn` cannot be async. Use it when the new value depends on the old one.                                                              |
+| `storage.delete(key)`, `storage.getAll()`                                 | Delete a key; get a copy of all stored values                                                                                                                                                                                           |
+| `getConfig()`                                                             | A copy of the saved settings, passwords included                                                                                                                                                                                        |
+| `libraryItems.get(id)`, `libraryItems.get(id, { userId })`                | The library item as the API returns it, or `null`. Needs the `libraryItems` permission. With `userId`, `null` too for an item that user cannot access: see [what users can see](#what-users-can-see-and-do).                            |
+| `users.get(id)`                                                           | `{ id, username, type, isActive }`, or `null`. Needs the `users` permission.                                                                                                                                                            |
+| `users.getConfig(userId)`                                                 | The user's [settings](#settings-for-each-user) for the plugin, with defaults, or `null` for an unknown user                                                                                                                             |
+| `users.listWithConfig()`                                                  | `[{ user: { id, username, type }, config }]` for the active users who saved settings for the plugin                                                                                                                                     |
+| `users.storage(userId)`                                                   | Storage for the user, with the same functions as `storage`. Throws for an unknown user.                                                                                                                                                 |
+| `signal`                                                                  | In hooks: an `AbortSignal` that aborts when the hook times out or the plugin stops                                                                                                                                                      |
+| `user`                                                                    | In `onAction`, `onPanel`, `onRequest`, `onUserConfigSave`, `onPage` and `onPageAction`: `{ id, username, type, permissions }` of the user. `permissions` is `{ update, delete, download, upload }`, what the user can do on the server. |
+| `userConfig`, `userStorage`                                               | With `user`: that user's settings for the plugin and their storage                                                                                                                                                                      |
+| `libraryItem`, `episode`, `library`, `series`, `libraryItemIds`, `author` | In `onAction` and `onPanel`: what the extension is used on, see the [targets](#extensions)                                                                                                                                              |
+| `internals`                                                               | Only with the `fullAccess` permission: `{ Logger, Database, SocketAuthority, TaskManager, ShareManager, RssFeedManager, PodcastManager }`. Server internals: **not** stable, they can change in any release.                            |
 
-Storage is kept in the database with the plugin's settings, and survives updates and reinstalls. Keys are strings of 1 to 200 characters, and all stored values together can be at most 1,048,576 characters of JSON, for the plugin and for each user. Writes are saved one after another, in the order they were made.
+Storage is kept in the database with the plugin's settings, and survives updates and reinstalls. Keys are strings of 1 to 200 characters, and all stored values together can be at most 1,048,576 characters of JSON, for the plugin and for each user. Writes are saved one after another, in the order they were made. Until a write is saved, `get` returns the old value, and hooks and event handlers run at the same time. So `set('list', [...get('list'), item])` can lose items when two handlers do it at once: use `update('list', (list = []) => [...list, item])`.
+
+#### What users can see and do
+
+The server checks who can use an extension, a page or a route, and that the user can access the item that an extension is used on. It does not check what your plugin then does. Users can be limited to some libraries, to items with some tags, and to items that are not explicit, and `libraryItems.get(id)` finds every item. So in hooks that run for a user:
+
+- Get items with `libraryItems.get(id, { userId: context.user.id })` when the id comes from the user or you show the item to them, for example in a route with `"access": "user"`. Such a route is open to every account, guests included.
+- Check `context.user.permissions` before you change, delete or send a file for them. Without the check, a user who cannot edit items could do it through your plugin.
 
 #### Server events
 
@@ -685,20 +704,20 @@ module.exports.init = async (context) => {
 
 Plugins without `apiVersion`, like the ones written for the first proposal in discussion #3744, get server internals instead of the plugin API. They keep working, but they use parts of the server that can change in any release, so new plugins should use version 1. Version 0 plugins can only use `config`, and extensions with the `item.detail.actions` target.
 
-| Property          | Description                                                                                                                                                                    |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Logger`          | Server logger (`Logger.info`, `Logger.warn`, `Logger.error`, `Logger.debug`)                                                                                                   |
-| `Database`        | Server database, e.g. `Database.libraryItemModel`, `Database.mediaProgressModel` (Sequelize models)                                                                            |
-| `SocketAuthority` | Emit socket events to clients                                                                                                                                                  |
-| `TaskManager`     | Show tasks in the web client                                                                                                                                                   |
-| `ShareManager`    | Media item shares                                                                                                                                                              |
-| `RssFeedManager`  | RSS feeds                                                                                                                                                                      |
-| `PodcastManager`  | Podcast episode downloads                                                                                                                                                      |
-| `pluginInstance`  | The plugin's Sequelize record. `pluginInstance.config` holds the settings. `pluginInstance.extraData` is free storage for the plugin; set it and call `pluginInstance.save()`. |
-| `manifest`        | The validated manifest                                                                                                                                                         |
-| `pluginPath`      | Absolute path of the plugin folder                                                                                                                                             |
-| `user`            | `onAction` only: the user who ran the action (Sequelize record)                                                                                                                |
-| `libraryItem`     | `onAction` only, for `item.*` targets: the library item (Sequelize record)                                                                                                     |
+| Property          | Description                                                                                                                                                                                                                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Logger`          | Server logger (`Logger.info`, `Logger.warn`, `Logger.error`, `Logger.debug`)                                                                                                                                                                                                               |
+| `Database`        | Server database, e.g. `Database.libraryItemModel`, `Database.mediaProgressModel` (Sequelize models)                                                                                                                                                                                        |
+| `SocketAuthority` | Emit socket events to clients                                                                                                                                                                                                                                                              |
+| `TaskManager`     | Show tasks in the web client                                                                                                                                                                                                                                                               |
+| `ShareManager`    | Media item shares                                                                                                                                                                                                                                                                          |
+| `RssFeedManager`  | RSS feeds                                                                                                                                                                                                                                                                                  |
+| `PodcastManager`  | Podcast episode downloads                                                                                                                                                                                                                                                                  |
+| `pluginInstance`  | The plugin's Sequelize record. `pluginInstance.config` holds the settings. `pluginInstance.extraData` is free storage for the plugin: set it to a **new** object and call `pluginInstance.save()`. A change inside the object it already has, like `extraData.list.push(1)`, is not saved. |
+| `manifest`        | The validated manifest                                                                                                                                                                                                                                                                     |
+| `pluginPath`      | Absolute path of the plugin folder                                                                                                                                                                                                                                                         |
+| `user`            | `onAction` only: the user who ran the action (Sequelize record)                                                                                                                                                                                                                            |
+| `libraryItem`     | `onAction` only, for `item.*` targets: the library item (Sequelize record)                                                                                                                                                                                                                 |
 
 Sequelize hooks that a version 0 plugin adds in `init`, for example on `Database.mediaProgressModel`, are not removed when the plugin stops. Remove them in `shutdown`, or use version 1 and server events.
 

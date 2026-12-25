@@ -57,6 +57,21 @@ function getReports(context) {
 }
 
 /**
+ * @param {PluginContext} context plugin API
+ * @param {(report: any) => boolean} isRemoved
+ * @returns {Promise<number>} how many reports were removed
+ */
+async function removeReports(context, isRemoved) {
+  let removed = 0
+  await context.storage.update('reports', (reports = []) => {
+    const remaining = reports.filter((/** @type {any} */ report) => !isRemoved(report))
+    removed = reports.length - remaining.length
+    return remaining
+  })
+  return removed
+}
+
+/**
  * Shorten text for a table cell. A page is rejected when a cell is longer than 2000 characters.
  *
  * @param {string} text
@@ -102,7 +117,8 @@ async function addReport(context, report) {
   context.log.info(`"${user.username}" reported "${fullReport.issue}" for "${fullReport.title}": ${fullReport.details || '(no details)'}`)
 
   // Plugin storage is kept in the database with the plugin's settings
-  await context.storage.set('reports', [...getReports(context), fullReport].slice(-MAX_REPORTS))
+  // "update" and not "set", so two reports at the same time are both kept
+  await context.storage.update('reports', (reports = []) => [...reports, fullReport].slice(-MAX_REPORTS))
   await sendWebhook(context, { event: 'report', ...fullReport }, context.signal)
 }
 
@@ -249,11 +265,9 @@ module.exports.onRequest = async (context, request) => {
   }
 
   if (request.method === 'DELETE' && request.route === '/reports/:libraryItemId') {
-    const reports = getReports(context)
-    const remaining = reports.filter((r) => r.libraryItemId !== request.params.libraryItemId)
-    if (remaining.length === reports.length) return { status: 404, body: { error: 'No reports for this item' } }
-    await context.storage.set('reports', remaining)
-    return { body: { removed: reports.length - remaining.length } }
+    const removed = await removeReports(context, (r) => r.libraryItemId === request.params.libraryItemId)
+    if (!removed) return { status: 404, body: { error: 'No reports for this item' } }
+    return { body: { removed } }
   }
 
   return { status: 404, body: { error: 'Not found' } }
@@ -335,17 +349,13 @@ module.exports.onPage = async (context, pageName, request) => {
  */
 module.exports.onPageAction = async (context, pageName, actionName, data) => {
   if (actionName === 'resolve') {
-    const reports = getReports(context)
-    const remaining = reports.filter((r) => r.id !== data.rowId)
-    if (remaining.length === reports.length) return { error: 'This report was already resolved' }
-    await context.storage.set('reports', remaining)
+    if (!(await removeReports(context, (r) => r.id === data.rowId))) return { error: 'This report was already resolved' }
     context.log.info(`"${context.user.username}" resolved a report`)
     return { message: 'Report resolved' }
   }
 
   if (actionName === 'resolveAll') {
-    const count = getReports(context).length
-    await context.storage.set('reports', [])
+    const count = await removeReports(context, () => true)
     context.log.info(`"${context.user.username}" resolved all ${count} report(s)`)
     return { message: `Resolved ${count} report(s)` }
   }
