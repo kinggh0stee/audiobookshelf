@@ -191,17 +191,19 @@ Plugins for plugin API version 1 run in their own Node.js process, one for each 
 }
 ```
 
-| Permission     | Lets the plugin                                                                                                                      |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `network`      | Connect to these hosts, see [Network](#network)                                                                                      |
-| `events`       | Handle these [server events](#server-events)                                                                                         |
-| `libraryItems` | Read any library item with `context.libraryItems.get`                                                                                |
-| `users`        | Look up any user with `context.users.get`                                                                                            |
-| `fullAccess`   | Run inside the server process, with `context.internals` and full access to the database, the file system and the network. See below. |
+| Permission     | Lets the plugin                                                                                                                                                                   |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `network`      | Connect to these hosts, see [Network](#network)                                                                                                                                   |
+| `events`       | Handle these [server events](#server-events)                                                                                                                                      |
+| `libraryItems` | Read any library item with `context.libraryItems.get`                                                                                                                             |
+| `users`        | Look up any user with `context.users.get`. Without it, a plugin still gets the id, username and account type of users who saved settings for it, and of the user a hook runs for. |
+| `fullAccess`   | Run inside the server process, with `context.internals` and full access to the database, the file system and the network. See below.                                              |
 
 Without permissions, a plugin can use its own settings and storage, the settings and storage it keeps for each user, and its data folder. Hooks also get the user who ran an action, opened a page or sent a request, and what an extension was used on, whatever the permissions.
 
 A plugin that needs something the plugin API does not offer, such as `context.internals`, asks for `"fullAccess": true` and runs inside the server, as plugins for API version 0 always do. Full access includes every other permission. Plugins that run inside the server can stop the server, for example with an unhandled promise rejection or a loop that never ends, and see everything the server can.
+
+Some things a plugin returns make the server or a browser connect somewhere, whatever its `network` permission says: the server downloads the `cover` of a match from a [metadata provider](#metadata-providers) and browsers show it, and panels and pages can have links that a user can click. A plugin could put data it has in such an address. So the `network` permission limits what a plugin can do on its own, but it does not prove that nothing leaves the server.
 
 When a plugin asks for something it has no permission for, the call throws an error that names the permission, so plugin authors find out while testing.
 
