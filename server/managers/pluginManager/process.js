@@ -130,7 +130,10 @@ class PluginManagerProcess {
       cwd: dataPath,
       pingIntervalMs: this.pingIntervalMs,
       unresponsiveTimeoutMs: this.unresponsiveTimeoutMs,
-      log: (level, message) => Logger[level](`[Plugin:${manifest.name}]`, message),
+      log: (level, message, source) => {
+        if (source === 'server') Logger[level](`[PluginManager] Plugin "${manifest.name}": ${message}`)
+        else Logger[level](`[Plugin:${manifest.name}]`, message)
+      },
       onApiCall: (method, args) => {
         if (plugin.process !== pluginProcess) throw new Error('The plugin is not running')
         return this.handleProcessApiCall(plugin, method, args)
@@ -138,7 +141,7 @@ class PluginManagerProcess {
       onSubscribe: (name) => {
         if (plugin.process !== pluginProcess || eventSubscriptions.has(name)) return
         if (!manifest.permissions.events.includes(name)) {
-          Logger.warn(`[PluginManager] Plugin "${manifest.name}" tried to subscribe to "${name}" without the permission`)
+          pluginProcess.pluginLog.write('warn', `tried to subscribe to "${name}" without the permission`, 'server')
           return
         }
         try {
@@ -147,7 +150,7 @@ class PluginManagerProcess {
             this.subscribe(plugin, name, (payload) => pluginProcess.send({ type: 'event', name, payload }))
           )
         } catch (error) {
-          Logger.warn(`[PluginManager] Plugin "${manifest.name}" cannot subscribe to "${name}": ${error.message}`)
+          pluginProcess.pluginLog.write('warn', `cannot subscribe to "${name}": ${error.message}`, 'server')
         }
       },
       onUnsubscribe: (name) => {
