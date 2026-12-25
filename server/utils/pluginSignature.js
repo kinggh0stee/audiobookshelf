@@ -133,7 +133,7 @@ async function verifyPluginSignature(folderPath, { id, version, contentHash, has
  * @typedef SignatureRules
  * @property {string|null} [pinnedKey] key that signed the installed version, see models/Plugin.signingKey
  * @property {string|null} [expectedKey] key the repository index lists for the plugin
- * @property {boolean} [requireSignatures]
+ * @property {boolean} [requireSignatures] only accept plugins signed with a trusted key or the pinned key
  * @property {string[]} [trustedKeys] public keys the root user trusts
  */
 
@@ -158,7 +158,14 @@ function getSignatureRefusal(signature, { pinnedKey = null, expectedKey = null, 
       return `The installed version of this plugin was signed with key ${getKeyId(pinnedKey)}, but this version is signed with key ${signature.keyId}. To accept the new key, add it to the trusted keys first.`
     }
   }
-  if (requireSignatures && !isSigned) return 'Plugins must be signed on this server, and this plugin is not signed.'
+  if (requireSignatures) {
+    if (!isSigned) return 'Plugins must be signed on this server, and this plugin is not signed.'
+    // Anyone can make a key and sign with it, so a signature only counts when the root user knows the key.
+    // A key the repository lists does not count: whoever controls the repository chooses it.
+    if (signature.publicKey !== pinnedKey && !trustedKeys.includes(signature.publicKey)) {
+      return `Plugins must be signed with a trusted key on this server, and this plugin is signed with key ${signature.keyId}, which is not trusted. Check with the author that the key is theirs, then add it to the trusted keys.`
+    }
+  }
   return null
 }
 

@@ -68,7 +68,7 @@ The server checks the signature whenever a plugin is installed, updated or appro
 - The first signed version that is installed decides the plugin's key. Later versions must be signed with the same key, or with a trusted key. An update that is not signed, or is signed with another key, is refused, so whoever takes over a repository or a download link cannot replace the plugin with their own code. The key is kept when the plugin is uninstalled without deleting its data.
 - A repository can list the key a plugin's releases are signed with. Releases that are not signed with it are refused.
 - **Trusted keys**, on the Signing tab, are the public keys of authors the root user trusts. Plugins signed with one show the name the root user gave it. An update signed with a trusted key can replace the key a plugin was signed with, for example when its author moved to a new key.
-- With **Require signatures** on, plugins that are not signed cannot be installed, updated or approved. Plugins that were approved before keep running.
+- With **Require signatures** on, only plugins signed with a trusted key, or with the key their installed version was signed with, can be installed, updated or approved. Anyone can make a key and sign a plugin with it, so a signature with a key you have not trusted does not count, also when a repository lists that key. Plugins that were approved before keep running.
 
 Plugins in the development plugins folder are not checked. A key id, such as `1a2b 3c4d 5e6f 7a8b`, is the first 16 hex digits of the sha256 of the public key.
 
