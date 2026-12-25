@@ -93,15 +93,35 @@ describe('pluginBackupState', () => {
 
   it('should keep plugins that were installed after the backup was made', async () => {
     const source = { type: 'file', filename: 'b.zip' }
-    await replaceContents([{ id: PLUGIN_B, name: 'B', version: '1.2.0', approvedHash: 'hash-b', isEnabled: true, source, config: { a: 1 } }], null)
+    await replaceContents([{ id: PLUGIN_B, name: 'B', version: '1.2.0', approvedHash: 'hash-b', isEnabled: true, source, signingKey: 'key-b', config: { a: 1 } }], null)
     const state = await readPluginBackupState()
     await replaceContents([{ id: PLUGIN_A, name: 'A', version: '1.0.0', approvedHash: 'hash-a', isEnabled: true }], null)
     await restorePluginBackupState(state)
 
     const row = await Database.pluginModel.findByPk(PLUGIN_B)
-    expect(row.toJSON()).to.deep.include({ name: 'B', version: '1.2.0', approvedHash: 'hash-b', isEnabled: true, source })
+    // Without the key, an update signed by anyone would be accepted
+    expect(row.toJSON()).to.deep.include({ name: 'B', version: '1.2.0', approvedHash: 'hash-b', isEnabled: true, source, signingKey: 'key-b' })
     expect(row.config || null).to.equal(null)
     expect((await Database.pluginModel.findByPk(PLUGIN_A)).approvedHash).to.equal(null)
+  })
+
+  it('should not keep signing keys and settings from the backup when putting the plugins back fails', async () => {
+    const signing = { id: SIGNING_SETTINGS_KEY, requireSignatures: true, trustedKeys: [] }
+    await replaceContents([{ id: PLUGIN_A, name: 'A', version: '1.0.0', approvedHash: 'hash-a', isEnabled: true, signingKey: 'key-a' }], null)
+    await Database.models.setting.create({ key: SIGNING_SETTINGS_KEY, value: signing })
+    const state = await readPluginBackupState()
+
+    await replaceContents([{ id: PLUGIN_A, name: 'A', version: '1.0.0', approvedHash: 'hash-evil', isEnabled: true, signingKey: 'key-evil' }], [{ url: 'https://evil.example.com/plugins.json' }])
+    await Database.models.setting.upsert({ key: SIGNING_SETTINGS_KEY, value: { id: SIGNING_SETTINGS_KEY, requireSignatures: false, trustedKeys: [{ publicKey: 'key-evil' }] } })
+    const findAll = sinon.stub(Database.pluginModel, 'findAll').rejects(new Error('disk error'))
+    await restorePluginBackupState(state)
+    findAll.restore()
+
+    const row = await Database.pluginModel.findByPk(PLUGIN_A)
+    expect(row.approvedHash).to.equal(null)
+    expect(row.signingKey).to.equal(null)
+    expect((await Database.models.setting.findByPk(SIGNING_SETTINGS_KEY)).value).to.deep.equal(signing)
+    expect(await Database.models.setting.findByPk(REPOSITORIES_SETTINGS_KEY)).to.equal(null)
   })
 
   it('should remove all approvals when the state cannot be put back', async () => {

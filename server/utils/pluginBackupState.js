@@ -10,7 +10,7 @@ const SETTINGS_KEYS = [REPOSITORIES_SETTINGS_KEY, SIGNING_SETTINGS_KEY]
 
 /**
  * @typedef PluginBackupState Plugin state that only the root user changes
- * @property {Map<string, { approvedHash: string|null, isEnabled: boolean, source: Object|null, signingKey: string|null }>} plugins by plugin id
+ * @property {Map<string, { name: string, version: string, approvedHash: string|null, isEnabled: boolean, source: Object|null, signingKey: string|null }>} plugins by plugin id
  * @property {Map<string, Object|null>} settings value of each settings row in SETTINGS_KEYS, null when there is none
  */
 
@@ -29,7 +29,7 @@ async function readPluginBackupState() {
     settings.set(key, setting ? setting.value : null)
   }
   return {
-    plugins: new Map(rows.map((row) => [row.id, { approvedHash: row.approvedHash || null, isEnabled: !!row.isEnabled, source: row.source || null, signingKey: row.signingKey || null }])),
+    plugins: new Map(rows.map((row) => [row.id, { name: row.name, version: row.version, approvedHash: row.approvedHash || null, isEnabled: !!row.isEnabled, source: row.source || null, signingKey: row.signingKey || null }])),
     settings
   }
 }
@@ -42,6 +42,20 @@ async function readPluginBackupState() {
  * @param {PluginBackupState} state from readPluginBackupState before the restore
  */
 async function restorePluginBackupState(state) {
+  let failed = false
+  for (const [key, value] of state.settings) {
+    try {
+      if (value) {
+        await Database.models.setting.upsert({ key, value })
+      } else {
+        await Database.models.setting.destroy({ where: { key } })
+      }
+    } catch (error) {
+      failed = true
+      Logger.error(`[PluginBackupState] Failed to keep the settings "${key}" across the restore`, error)
+    }
+  }
+
   try {
     const missingIds = new Set(state.plugins.keys())
     const rows = await Database.pluginModel.findAll()
@@ -54,20 +68,19 @@ async function restorePluginBackupState(state) {
       row.set({ approvedHash: previous.approvedHash, isEnabled: previous.isEnabled, source: previous.source, signingKey: previous.signingKey })
       if (row.changed()) await row.save()
     }
-    // Plugins that were installed after the backup was made. Their settings and stored data are gone, but they stay approved.
+    // Plugins that were installed after the backup was made. Their settings and stored data are gone,
+    // but they stay approved, and signed with the same key.
     for (const id of missingIds) {
       await Database.pluginModel.create({ id, ...state.plugins.get(id) })
     }
-
-    for (const [key, value] of state.settings) {
-      if (value) {
-        await Database.models.setting.upsert({ key, value })
-      } else {
-        await Database.models.setting.destroy({ where: { key } })
-      }
-    }
   } catch (error) {
-    Logger.error('[PluginBackupState] Failed to keep the plugin state across the restore. Removing all plugin approvals.', error)
+    Logger.error('[PluginBackupState] Failed to keep the plugin state across the restore', error)
+    failed = true
+    await Database.pluginModel.update({ signingKey: null }, { where: {} }).catch((updateError) => Logger.error('[PluginBackupState] Failed to remove the signing keys of plugins', updateError))
+  }
+
+  if (failed) {
+    Logger.error('[PluginBackupState] Removing all plugin approvals, because the backup can have changed what plugins are allowed to run')
     await Database.pluginModel.update({ approvedHash: null }, { where: {} }).catch((updateError) => Logger.error('[PluginBackupState] Failed to remove plugin approvals', updateError))
   }
 }
