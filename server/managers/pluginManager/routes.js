@@ -55,7 +55,7 @@ class PluginManagerRoutes {
   checkUserCanUseRoute(user, route) {
     if (route.access === 'root') return user.isRoot
     if (route.access === 'admin') return user.isAdminOrUp
-    return true
+    return route.access === 'user'
   }
 
   /**

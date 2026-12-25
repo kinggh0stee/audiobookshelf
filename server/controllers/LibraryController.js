@@ -129,9 +129,9 @@ class LibraryController {
         return res.status(400).send('Invalid request. Custom metadata provider does not exist')
       }
     }
-    if (PluginManager.isMetadataProviderSlug(newLibraryPayload.provider) && !PluginManager.getMetadataProvider(newLibraryPayload.provider)) {
-      Logger.error(`[LibraryController] Plugin metadata provider "${newLibraryPayload.provider}" is not available`)
-      return res.status(400).send('Invalid request. Plugin metadata provider is not available')
+    if (PluginManager.isMetadataProviderSlug(newLibraryPayload.provider) && PluginManager.getMetadataProvider(newLibraryPayload.provider)?.provider.mediaType !== newLibraryPayload.mediaType) {
+      Logger.error(`[LibraryController] Plugin metadata provider "${newLibraryPayload.provider}" is not available for ${newLibraryPayload.mediaType} libraries`)
+      return res.status(400).send('Invalid request. Plugin metadata provider is not available for this library')
     }
 
     // Validate folder paths exist or can be created & resolve rel paths
@@ -299,9 +299,9 @@ class LibraryController {
       }
     }
     // A plugin metadata provider must be available, unless it is the library's provider already
-    if (PluginManager.isMetadataProviderSlug(req.body.provider) && req.body.provider !== req.library.provider && !PluginManager.getMetadataProvider(req.body.provider)) {
-      Logger.error(`[LibraryController] Plugin metadata provider "${req.body.provider}" is not available`)
-      return res.status(400).send('Plugin metadata provider is not available')
+    if (PluginManager.isMetadataProviderSlug(req.body.provider) && req.body.provider !== req.library.provider && PluginManager.getMetadataProvider(req.body.provider)?.provider.mediaType !== req.library.mediaType) {
+      Logger.error(`[LibraryController] Plugin metadata provider "${req.body.provider}" is not available for ${req.library.mediaType} libraries`)
+      return res.status(400).send('Plugin metadata provider is not available for this library')
     }
 
     // Validate settings

@@ -51,9 +51,10 @@ class PluginManagerHooks {
    * @param {any[]} args arguments after the context
    * @param {Object} [options]
    * @param {number} [options.timeoutMs]
+   * @param {((settled: Promise<void>) => void)|null} [options.onTimeout] Called when the hook times out, with when it is really done
    * @returns {Promise<{ ok: true, value: * } | { ok: false, timedOut: boolean }>}
    */
-  async runHook(plugin, hookName, contextProps, args, { timeoutMs = this.hookTimeoutMs } = {}) {
+  async runHook(plugin, hookName, contextProps, args, { timeoutMs = this.hookTimeoutMs, onTimeout = null } = {}) {
     if (!plugin.module || typeof plugin.module[hookName] !== 'function') {
       Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" cannot run ${hookName}: the plugin is not running or has no ${hookName} hook`)
       return { ok: false, timedOut: false }
@@ -63,14 +64,21 @@ class PluginManagerHooks {
     plugin.hookControllers.add(controller)
     // Stop waiting for the hook when the plugin stops
     const stopped = new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(new PluginStoppedError(`stopped while ${hookName} was running`)), { once: true }))
+    let hookPromise = null
     try {
-      const hookPromise = Promise.resolve().then(() => pluginModule[hookName](this.getContext(plugin, { ...contextProps, signal: controller.signal }), ...args))
+      hookPromise = Promise.resolve().then(() => pluginModule[hookName](this.getContext(plugin, { ...contextProps, signal: controller.signal }), ...args))
       const value = await withTimeout(Promise.race([hookPromise, stopped]), timeoutMs, `${hookName} timed out after ${formatDuration(timeoutMs)}`)
       return { ok: true, value }
     } catch (error) {
       if (error instanceof TimeoutError) {
         controller.abort(error)
         Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" ${error.message}`)
+        // The hook goes on until it is done, or until its process stops
+        const settled = hookPromise.then(
+          () => {},
+          () => {}
+        )
+        onTimeout?.(settled)
         return { ok: false, timedOut: true }
       }
       if (error instanceof PluginStoppedError) {
@@ -93,6 +101,7 @@ class PluginManagerHooks {
    * @param {any[]} args
    * @param {Object} [options]
    * @param {number} [options.timeoutMs]
+   * @param {(settled: Promise<void>) => void} [options.onTimeout] see runHook
    * @returns {Promise<PluginHookResult>}
    */
   async callHook(plugin, hookName, contextProps, args, options) {
