@@ -67,33 +67,129 @@ describe('PluginRepositoryManager', () => {
       await fs.rm(tempDir, { recursive: true, force: true })
     })
 
-    /** A response from axios that ended at finalUrl after redirects */
-    const stubResponse = (finalUrl) => {
-      const data = Readable.from([Buffer.from('zip bytes')])
-      sinon.stub(axios, 'get').resolves({ data, request: { res: { responseUrl: finalUrl } } })
-      return data
+    /**
+     * The site at the first url redirects to the next one, and so on. The last one has the file.
+     *
+     * @param {string[]} urls
+     * @returns {Readable[]} the body of each response
+     */
+    const stubRedirects = (...urls) => {
+      const bodies = urls.map(() => Readable.from([Buffer.from('zip bytes')]))
+      sinon.stub(axios, 'get').callsFake(async (url) => {
+        const index = urls.indexOf(url)
+        const next = urls[index + 1]
+        return { status: next ? 302 : 200, headers: next ? { location: next } : {}, data: bodies[index] }
+      })
+      return bodies
     }
 
-    it('should refuse a https link that redirected to http, before saving anything', async () => {
-      const data = stubResponse('http://example.com/plugin.zip')
-      const filePath = Path.join(tempDir, 'plugin.zip')
-      const error = await PluginRepositoryManager.downloadFile('https://example.com/plugin.zip', filePath).catch((e) => e)
-      expect(error).to.be.instanceOf(Error)
-      expect(error.message).to.equal('The download redirected from https to http')
-      expect(data.destroyed).to.be.true
-      await fs.access(filePath).then(
-        () => expect.fail('the file was saved'),
-        () => {}
-      )
-    })
+    for (const [what, urls] of [
+      ['ends at http', ['https://example.com/plugin.zip', 'http://example.com/plugin.zip']],
+      // Whoever changes the answer of the http site chooses the https site
+      ['goes over http, back to https', ['https://example.com/plugin.zip', 'http://mirror.example.com/plugin.zip', 'https://evil.example.com/plugin.zip']]
+    ]) {
+      it(`should refuse a https link that ${what}, before saving anything`, async () => {
+        const [firstBody] = stubRedirects(...urls)
+        const filePath = Path.join(tempDir, 'plugin.zip')
+        const error = await PluginRepositoryManager.downloadFile(urls[0], filePath).catch((e) => e)
+        expect(error).to.be.instanceOf(Error)
+        expect(error.message).to.equal('The download redirected from https to http')
+        expect(axios.get.callCount).to.equal(1)
+        expect(firstBody.destroyed).to.be.true
+        await fs.access(filePath).then(
+          () => expect.fail('the file was saved'),
+          () => {}
+        )
+        sinon.restore()
+
+        stubRedirects(...urls)
+        const indexError = await PluginRepositoryManager.fetchIndex(urls[0]).catch((e) => e)
+        expect(indexError.message).to.equal('The repository redirected from https to http')
+      })
+    }
 
     it('should download https links that stay on https, and http links', async () => {
-      stubResponse('https://cdn.example.com/plugin.zip')
+      stubRedirects('https://example.com/plugin.zip', 'https://cdn.example.com/plugin.zip')
       const filePath = Path.join(tempDir, 'a.zip')
       expect(await PluginRepositoryManager.downloadFile('https://example.com/plugin.zip', filePath)).to.equal(sha256(Buffer.from('zip bytes')))
       sinon.restore()
-      stubResponse('http://example.com/plugin.zip')
+      stubRedirects('http://example.com/plugin.zip', 'https://example.com/plugin.zip', 'http://example.com/other.zip')
       expect(await PluginRepositoryManager.downloadFile('http://example.com/plugin.zip', Path.join(tempDir, 'b.zip'))).to.equal(sha256(Buffer.from('zip bytes')))
+    })
+
+    it('should follow relative redirects of a real server, but not forever', async () => {
+      const server = http.createServer((req, res) => {
+        const count = Number(req.url.slice(1))
+        if (count === 0) return res.end('zip bytes')
+        res.writeHead(302, { Location: count > 100 ? req.url : String(count - 1) })
+        res.end('moved')
+      })
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+      try {
+        const baseUrl = `http://127.0.0.1:${server.address().port}`
+        expect(await PluginRepositoryManager.downloadFile(`${baseUrl}/5`, Path.join(tempDir, 'a.zip'))).to.equal(sha256(Buffer.from('zip bytes')))
+        const error = await PluginRepositoryManager.downloadFile(`${baseUrl}/101`, Path.join(tempDir, 'b.zip')).catch((e) => e)
+        expect(error.message).to.equal('Could not download the plugin: there were too many redirects')
+      } finally {
+        server.closeAllConnections()
+        await new Promise((resolve) => server.close(resolve))
+      }
+    })
+  })
+
+  describe('extractZip', () => {
+    let tempDir
+    let outputPath
+    beforeEach(async () => {
+      tempDir = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-plugin-extract-test-'))
+      outputPath = Path.join(tempDir, 'out')
+      await fs.mkdir(outputPath)
+    })
+    afterEach(() => fs.rm(tempDir, { recursive: true, force: true }))
+
+    /**
+     * Change the uncompressed size that the zip declares for its only file
+     *
+     * @param {Buffer} zip
+     * @param {number} size
+     */
+    const declareSize = (zip, size) => {
+      const patched = Buffer.from(zip)
+      patched.writeUInt32LE(size, patched.indexOf(Buffer.from('PK\x01\x02', 'latin1')) + 24)
+      return patched
+    }
+
+    /** @param {Buffer} zip */
+    const extract = async (zip) => {
+      const zipPath = Path.join(tempDir, 'plugin.zip')
+      await fs.writeFile(zipPath, zip)
+      return PluginRepositoryManager.extractZip(zipPath, outputPath)
+    }
+
+    it('should extract files and folders, also of zips made while streaming', async () => {
+      const big = crypto.randomBytes(300 * 1024).toString('hex')
+      await extract(await createZip({ 'manifest.json': '{}', 'lib/a/b.js': 'deep', 'empty.txt': '', 'big.txt': big }))
+      expect(await fs.readFile(Path.join(outputPath, 'manifest.json'), 'utf8')).to.equal('{}')
+      expect(await fs.readFile(Path.join(outputPath, 'lib', 'a', 'b.js'), 'utf8')).to.equal('deep')
+      expect(await fs.readFile(Path.join(outputPath, 'empty.txt'), 'utf8')).to.equal('')
+      expect(await fs.readFile(Path.join(outputPath, 'big.txt'), 'utf8')).to.equal(big)
+    })
+
+    it('should stop at the declared size of a file that unpacks to more', async () => {
+      // archiver sets the data descriptor flag, for which node-stream-zip does not check sizes
+      const zip = await createZip({ 'bomb.bin': Buffer.alloc(20 * 1024 * 1024) })
+      expect(zip.length).to.be.below(100 * 1024)
+      expect(zip.readUInt16LE(6) & 0x8).to.equal(0x8)
+      const error = await extract(declareSize(zip, 1)).catch((e) => e)
+      expect(error).to.be.instanceOf(Error)
+      expect(error.message).to.equal('The plugin download is not a usable zip file: "bomb.bin" is bigger than the zip says')
+      expect((await fs.stat(Path.join(outputPath, 'bomb.bin')).catch(() => ({ size: 0 }))).size).to.be.at.most(1)
+    })
+
+    it('should refuse a file that unpacks to less than its declared size, and too big a total', async () => {
+      const zip = await createZip({ 'a.txt': 'abc' })
+      expect((await extract(declareSize(zip, 4)).catch((e) => e)).message).to.match(/"a.txt" is smaller than the zip says/)
+      expect((await extract(declareSize(zip, 301 * 1024 * 1024)).catch((e) => e)).message).to.match(/bigger than 300 MB/)
     })
   })
 
@@ -496,6 +592,19 @@ describe('PluginRepositoryManager', () => {
         expect(error.status).to.equal(400)
         expect(error.message).to.match(/bigger than/)
         expect(await fs.readdir(pluginsPath)).to.deep.equal([])
+      })
+
+      it('should not show the query of links, which can hold an access token', async () => {
+        const release = await serveRelease('/plugin.zip?token=tok-123', releaseFiles())
+        const url = serveIndex('/index.json?token=tok-123', [{ id: PLUGIN_ID, name: 'Repo plugin', releases: [release] }])
+        const repository = await PluginRepositoryManager.addRepository(url)
+        const { plugin } = await PluginRepositoryManager.installPlugin({ repositoryId: repository.id, pluginId: PLUGIN_ID })
+        expect(plugin.status).to.equal('running')
+
+        const shown = JSON.stringify([PluginManager.toJSONForAdmin(plugin), await PluginRepositoryManager.getCatalog(), await PluginRepositoryManager.getRepositoriesJSON(), Logger.info.args, Logger.warn.args])
+        expect(shown).to.include('/index.json?…')
+        expect(shown).to.include('/plugin.zip?…')
+        expect(shown).to.not.include('tok-123')
       })
 
       it('should only update a plugin from the repository it was installed from', async () => {

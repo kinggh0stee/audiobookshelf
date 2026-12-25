@@ -7,6 +7,7 @@ const PluginManager = require('./PluginManager')
 const PluginRepositoryManager = require('./PluginRepositoryManager')
 const { hashFile } = require('../utils/pluginFiles')
 const { validatePermissions } = require('../utils/pluginManifest')
+const { redactUrlQuery } = require('../utils/pluginUrls')
 
 /** A staged plugin that is not installed is removed after this long */
 const STAGED_MAX_AGE_MS = 30 * 60 * 1000

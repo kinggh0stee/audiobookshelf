@@ -28,8 +28,8 @@ module.exports.onAction = async (context, actionName, target, data) => {
   const title = context.libraryItem?.media.metadata.title || 'this item'
 
   // Storage for the user who clicked, kept in the database
-  const count = (context.userStorage.get('helloCount') || 0) + 1
-  await context.userStorage.set('helloCount', count)
+  await context.userStorage.update('helloCount', (count = 0) => count + 1)
+  const count = context.userStorage.get('helloCount')
 
   return { message: `${greeting}, ${context.user.username}! You said hello to "${title}" (${count} times so far).` }
 }

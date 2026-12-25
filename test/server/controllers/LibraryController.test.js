@@ -176,3 +176,104 @@ describe('LibraryController.downloadMultiple', () => {
     expect(pathObjects[0].path).to.equal('/test-lib/allowed')
   })
 })
+
+describe('LibraryController library folder validation', () => {
+  const Path = require('path')
+  const os = require('os')
+  const fsp = require('fs/promises')
+  const uploadPath = require('../../../server/utils/uploadPath')
+  const PluginManager = require('../../../server/managers/PluginManager')
+  let metadataDir
+  let configDir
+  let adminUser
+
+  const makeRes = () => ({ sendStatus: sinon.spy(), status: sinon.stub().returnsThis(), send: sinon.spy(), json: sinon.spy() })
+
+  beforeEach(async () => {
+    global.ServerSettings = {}
+    Database.sequelize = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
+    Database.sequelize.uppercaseFirst = (str) => (str ? `${str[0].toUpperCase()}${str.substr(1)}` : '')
+    await Database.buildModels()
+    metadataDir = await fsp.realpath(await fsp.mkdtemp(Path.join(os.tmpdir(), 'abs-meta-')))
+    configDir = await fsp.realpath(await fsp.mkdtemp(Path.join(os.tmpdir(), 'abs-config-')))
+    global.MetadataPath = metadataDir
+    global.ConfigPath = configDir
+    adminUser = { isAdminOrUp: true, username: 'admin' }
+    sinon.stub(Logger, 'info')
+    sinon.stub(Logger, 'warn')
+    sinon.stub(Logger, 'error')
+    sinon.stub(Logger, 'debug')
+  })
+
+  afterEach(async () => {
+    sinon.restore()
+    PluginManager.enabled = false
+    delete global.MetadataPath
+    delete global.ConfigPath
+    await fsp.rm(metadataDir, { recursive: true, force: true })
+    await fsp.rm(configDir, { recursive: true, force: true })
+    await Database.sequelize.close()
+  })
+
+  it('isProtectedServerFolder flags the config, metadata and plugins folders, not an ordinary one', async () => {
+    expect(await uploadPath.isProtectedServerFolder(metadataDir)).to.be.true
+    expect(await uploadPath.isProtectedServerFolder(Path.join(metadataDir, 'books'))).to.be.true
+    expect(await uploadPath.isProtectedServerFolder(Path.join(metadataDir, 'plugins', 'x'))).to.be.true
+    expect(await uploadPath.isProtectedServerFolder(configDir)).to.be.true
+    // A folder that would contain the metadata folder is refused too
+    expect(await uploadPath.isProtectedServerFolder(Path.dirname(metadataDir))).to.be.true
+    // A sibling folder is fine
+    expect(await uploadPath.isProtectedServerFolder(Path.join(os.tmpdir(), 'abs-ordinary-library'))).to.be.false
+  })
+
+  it('create refuses a library folder inside the metadata folder when plugins are enabled', async () => {
+    PluginManager.enabled = true
+    const res = makeRes()
+    await LibraryController.create({ user: adminUser, body: { name: 'New', folders: [{ path: Path.join(metadataDir, 'books') }] } }, res)
+    expect(res.status.calledWith(400)).to.be.true
+    expect(res.send.firstCall.args[0]).to.equal(uploadPath.PROTECTED_LIBRARY_FOLDER_MESSAGE)
+  })
+
+  it('update refuses adding a library folder inside the config folder when plugins are enabled', async () => {
+    PluginManager.enabled = true
+    const library = await Database.libraryModel.create({ name: 'L', mediaType: 'book' })
+    const libraryRecord = await Database.libraryModel.findByIdWithFolders(library.id)
+    const res = makeRes()
+    await LibraryController.update({ user: adminUser, library: libraryRecord, body: { folders: [{ path: Path.join(configDir, 'sneaky') }] } }, res)
+    expect(res.status.calledWith(400)).to.be.true
+    expect(res.send.firstCall.args[0]).to.equal(uploadPath.PROTECTED_LIBRARY_FOLDER_MESSAGE)
+  })
+
+  it('only accepts a plugin metadata provider for libraries of its media type', async () => {
+    const provider = 'plugin-0f5c2a4e-3b1d-4c55-9a77-6a0d8f1c2b3e-catalog'
+    sinon.stub(PluginManager, 'getMetadataProvider').callsFake((slug) => (slug === provider ? { provider: { name: 'catalog', mediaType: 'book' } } : null))
+    const update = async (mediaType, body) => {
+      const library = await Database.libraryModel.create({ name: 'L', mediaType, provider: 'google' })
+      const res = { ...makeRes(), json: sinon.spy() }
+      await LibraryController.update({ user: adminUser, library: await Database.libraryModel.findByIdWithFolders(library.id), body }, res)
+      return [res.status.calledWith(400), (await Database.libraryModel.findByPk(library.id)).provider]
+    }
+    expect(await update('book', { provider })).to.deep.equal([false, provider])
+    expect(await update('podcast', { provider })).to.deep.equal([true, 'google'])
+    expect(await update('book', { provider: `${provider}-gone` })).to.deep.equal([true, 'google'])
+
+    const res = makeRes()
+    await LibraryController.create({ user: adminUser, body: { name: 'New', mediaType: 'podcast', provider, folders: [{ path: Path.join(os.tmpdir(), 'abs-ordinary-library') }] } }, res)
+    expect(res.send.firstCall.args[0]).to.match(/provider is not available for this library/)
+  })
+
+  it('create does not apply the folder restriction when plugins are off', async () => {
+    PluginManager.enabled = false
+    // Stub the side effects of a successful create so no real file watcher or socket is left running
+    const Watcher = require('../../../server/Watcher')
+    const SocketAuthority = require('../../../server/SocketAuthority')
+    sinon.stub(Watcher, 'addLibrary')
+    sinon.stub(SocketAuthority, 'emitter')
+    const guardSpy = sinon.spy(uploadPath, 'isProtectedServerFolder')
+    const res = makeRes()
+    await LibraryController.create({ user: adminUser, body: { name: 'New', folders: [{ path: Path.join(metadataDir, 'books') }] } }, res)
+    // The guard is skipped entirely when plugins are off, so default installs are unaffected
+    expect(guardSpy.called).to.be.false
+    expect(res.send.calledWith(uploadPath.PROTECTED_LIBRARY_FOLDER_MESSAGE)).to.be.false
+  })
+})

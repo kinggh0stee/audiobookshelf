@@ -115,8 +115,6 @@ function createPlugin(folder, { name, id } = {}) {
       const pkg = JSON.parse(content)
       pkg.name = toPackageName(Path.basename(target))
       content = `${JSON.stringify(pkg, null, 2)}\n`
-    } else if (file === 'test/plugin.test.js' || file === Path.join('test', 'plugin.test.js')) {
-      content = content.replace(/Starter Plugin v0\.1\.0 started/g, `${pluginName} v0.1.0 started`)
     }
     fs.mkdirSync(Path.dirname(destination), { recursive: true })
     fs.writeFileSync(destination, content)

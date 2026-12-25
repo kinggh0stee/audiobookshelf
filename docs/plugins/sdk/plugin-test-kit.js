@@ -42,6 +42,8 @@ const util = require('util')
  * @property {string} username
  * @property {string} type root, admin, user or guest
  * @property {boolean} [isActive] defaults to true
+ * @property {{ update?: boolean, delete?: boolean, download?: boolean, upload?: boolean }} [permissions] what they can do. Defaults to what new accounts of their type can do.
+ * @property {string[]} [hiddenLibraryItemIds] ids of library items they cannot access: libraryItems.get(id, { userId }) returns null
  * @property {Object<string, any>} [config] their saved settings for the plugin ("userConfig" in manifest.json)
  * @property {Object<string, any>} [storage] the plugin's storage for them
  *
@@ -54,11 +56,13 @@ const util = require('util')
  * @property {boolean} [isDev] context.plugin.isDev. Defaults to true.
  * @property {*} [internals] context.internals, for plugins with the "fullAccess" permission
  *
+ * @typedef {{ data: Object<string, any>, queue?: Promise<void> }} StorageHolder stored values, replaced on each write, and the writes that are not done
+ *
  * @typedef LogEntry
  * @property {'debug'|'info'|'warn'|'error'} level
  * @property {string} message
  *
- * @typedef {{ id: string, username: string, type: string }} UserInput a user: id, username and type (root, admin, user or guest)
+ * @typedef {{ id: string, username: string, type: string, permissions?: TestUser['permissions'] }} UserInput a user: id, username and type (root, admin, user or guest)
  *
  * @typedef {Object<string, any> & { user?: UserInput|string }} ContextProps Properties to add to the context of a hook,
  * like the libraryItem of onAction. `user` can be a user object or the id of one of the users.
@@ -121,35 +125,65 @@ function checkStorageKey(key) {
 }
 
 /**
- * Storage with the rules of the server: keys of 1 to 200 characters, JSON values, at most 1 MiB of JSON
+ * Storage with the rules of the server: keys of 1 to 200 characters, JSON values, at most 1 MiB of JSON.
+ * As on the server, writes happen one after another and take a moment, and until then `get` returns the old value.
  *
- * @param {{ data: Object<string, any> }} holder the stored values, replaced on each write
+ * @param {StorageHolder} holder
+ * @param {Object} [options]
+ * @param {boolean} [options.isSnapshot] the storage of a user: read when the hook starts or users.storage() is called, and after its own writes
  * @returns {PluginStorage}
  */
-function createStorage(holder) {
-  /** @param {(data: Object<string, any>) => void} change */
-  const write = async (change) => {
-    const next = { ...holder.data }
-    change(next)
-    if (JSON.stringify(next).length > STORAGE_MAX_LENGTH) throw new Error(`Plugin storage cannot be bigger than ${STORAGE_MAX_LENGTH} characters of JSON`)
-    holder.data = next
+function createStorage(holder, { isSnapshot = false } = {}) {
+  let snapshot = holder.data
+  const read = () => (isSnapshot ? snapshot : holder.data)
+  /**
+   * @param {Object<string, any>} data
+   * @param {string} key
+   */
+  const valueOf = (data, key) => (Object.prototype.hasOwnProperty.call(data, key) ? structuredClone(data[key]) : undefined)
+  /**
+   * @param {string} key
+   * @param {(value: any) => any} getValue
+   */
+  const write = (key, getValue) => {
+    const result = (holder.queue || Promise.resolve()).then(async () => {
+      await new Promise((resolve) => setImmediate(resolve))
+      const value = getValue(valueOf(holder.data, key))
+      if (typeof value?.then === 'function') throw new Error('The function for update cannot be async: get what it needs first')
+      const { [key]: _, ...others } = holder.data
+      let next = others
+      if (value !== undefined) {
+        const jsonValue = toJson(value, `The value for "${key}"`)
+        if (jsonValue === undefined) throw new Error('value must be JSON (string, number, boolean, null, array or object)')
+        next = { ...holder.data, [key]: jsonValue }
+      }
+      if (JSON.stringify(next).length > STORAGE_MAX_LENGTH) throw new Error(`Plugin storage cannot be bigger than ${STORAGE_MAX_LENGTH} characters of JSON`)
+      holder.data = next
+      snapshot = next
+    })
+    holder.queue = result.catch(() => {})
+    return result
   }
   return {
     get: (key) => {
       checkStorageKey(key)
-      return Object.prototype.hasOwnProperty.call(holder.data, key) ? structuredClone(holder.data[key]) : undefined
+      return valueOf(read(), key)
     },
-    getAll: () => structuredClone(holder.data),
+    getAll: () => structuredClone(read()),
     set: async (key, value) => {
       checkStorageKey(key)
-      if (value === undefined) return write((data) => delete data[key])
       const jsonValue = toJson(value, `The value for "${key}"`)
-      if (jsonValue === undefined) throw new Error('value must be JSON (string, number, boolean, null, array or object)')
-      return write((data) => (data[key] = jsonValue))
+      if (value !== undefined && jsonValue === undefined) throw new Error('value must be JSON (string, number, boolean, null, array or object)')
+      return write(key, () => jsonValue)
+    },
+    update: async (key, fn) => {
+      checkStorageKey(key)
+      if (typeof fn !== 'function') throw new Error('update needs a function that returns the new value')
+      return write(key, fn)
     },
     delete: async (key) => {
       checkStorageKey(key)
-      return write((data) => delete data[key])
+      return write(key, () => undefined)
     }
   }
 }
@@ -218,8 +252,9 @@ function createPluginTester(plugin, options = {}) {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
 
   let config = { ...getDefaultValues(manifest.config?.formFields), ...toJson(options.config || {}, 'config') }
+  /** @type {StorageHolder} */
   const storage = { data: toJson(options.storage || {}, 'storage') }
-  /** @type {Map<string, { user: TestUser, config: Object<string, any>|null, storage: { data: Object<string, any> } }>} */
+  /** @type {Map<string, { user: TestUser, config: Object<string, any>|null, storage: StorageHolder }>} */
   const users = new Map()
   for (const user of options.users || []) {
     users.set(user.id, { user: toJson(user, 'user'), config: user.config ? toJson(user.config, 'user config') : null, storage: { data: toJson(user.storage || {}, 'user storage') } })
@@ -256,6 +291,13 @@ function createPluginTester(plugin, options = {}) {
     return entry
   }
   const toPlainUser = (user) => ({ id: user.id, username: user.username, type: user.type })
+  /** @param {TestUser|UserInput} user */
+  const toHookUser = (user) => {
+    const isAdminOrUp = user.type === 'root' || user.type === 'admin'
+    return { ...toPlainUser(user), permissions: { update: isAdminOrUp, delete: user.type === 'root', download: true, upload: isAdminOrUp, ...user.permissions } }
+  }
+  /** Wait for writes the plugin did not wait for, so tests can check tester.storage right after a hook */
+  const waitForWrites = () => Promise.all([storage, ...[...users.values()].map((entry) => entry.storage)].map((holder) => holder.queue))
 
   /**
    * A context like the one the server passes to hooks
@@ -269,15 +311,15 @@ function createPluginTester(plugin, options = {}) {
     /** @type {Object<string, any>} */
     const userProps = {}
     if (user !== undefined && user !== null) {
-      const plainUser = typeof user === 'string' ? toPlainUser(getUserEntry(user).user) : toJson(toPlainUser(user), 'user')
-      let entry = users.get(plainUser.id)
+      const hookUser = typeof user === 'string' ? toHookUser(getUserEntry(user).user) : toJson(toHookUser(user), 'user')
+      let entry = users.get(hookUser.id)
       if (!entry) {
-        entry = { user: { ...plainUser, isActive: true }, config: null, storage: { data: {} } }
-        users.set(plainUser.id, entry)
+        entry = { user: { ...hookUser, isActive: true }, config: null, storage: { data: {} } }
+        users.set(hookUser.id, entry)
       }
-      userProps.user = plainUser
+      userProps.user = hookUser
       userProps.userConfig = userConfigOf(entry)
-      userProps.userStorage = createStorage(entry.storage)
+      userProps.userStorage = createStorage(entry.storage, { isSnapshot: true })
     }
     const context = {
       apiVersion: /** @type {1} */ (1),
@@ -311,8 +353,13 @@ function createPluginTester(plugin, options = {}) {
       storage: createStorage(storage),
       getConfig: () => structuredClone(config),
       libraryItems: {
-        get: async (id) => {
+        get: async (id, options) => {
+          if (options !== undefined && !isPlainObject(options)) throw new Error('The options of libraryItems.get must be an object, like { userId: context.user.id }')
           requirePermission('libraryItems')
+          if (options && 'userId' in options) {
+            const entry = typeof options.userId === 'string' ? users.get(options.userId) : null
+            if (!entry || entry.user.isActive === false || entry.user.hiddenLibraryItemIds?.includes(id)) return null
+          }
           return typeof id === 'string' && libraryItems.has(id) ? structuredClone(libraryItems.get(id)) : null
         }
       },
@@ -327,7 +374,7 @@ function createPluginTester(plugin, options = {}) {
           return entry ? userConfigOf(entry) : null
         },
         listWithConfig: async () => [...users.values()].filter((entry) => entry.config && entry.user.isActive !== false).map((entry) => ({ user: toPlainUser(entry.user), config: userConfigOf(entry) })),
-        storage: async (userId) => createStorage(getUserEntry(userId).storage)
+        storage: async (userId) => createStorage(getUserEntry(userId).storage, { isSnapshot: true })
       },
       ...userProps,
       ...toJson(rest, 'context props'),
@@ -377,6 +424,7 @@ function createPluginTester(plugin, options = {}) {
     } finally {
       clearTimeout(timer)
       runningHooks.delete(controller)
+      await waitForWrites()
     }
   }
 
@@ -438,6 +486,7 @@ function createPluginTester(plugin, options = {}) {
             })
         )
       )
+      await waitForWrites()
       return { handlers: handlers.length, errors }
     },
 
