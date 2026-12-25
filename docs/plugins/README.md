@@ -913,11 +913,11 @@ Plugins can add actions, panels, pages and settings that apps show. The web clie
 - Every plugin page can be opened in the web client at `/plugins/{pluginId}/{pageName}`, below the server's address and base path. An app can open it there instead of showing it itself.
 - Run actions with `POST /api/plugins/:id/action` and load panels and pages with the routes above. The server checks access, so an app does not need to.
 
-The [app guide](apps.md) explains each step, with examples. [`app-client/pluginAppClient.js`](app-client/pluginAppClient.js) is a reference client with no dependencies that apps can copy, and the guide describes a patch that adds plugin actions and panels to the mobile app.
+The [app guide](apps.md) explains each step, with examples. [`app-client/pluginAppClient.js`](app-client/pluginAppClient.js) is a reference client with no dependencies that apps can copy, and the guide describes what the mobile app would show with it.
 
 ## Not done yet
 
 - Stronger isolation. The permission model and the network limits catch mistakes, but they do not stop a plugin written to get around them, and they are missing in `pkg` builds. Running plugins in containers, or with operating system sandboxes, would.
-- Plugin pages and user settings in the mobile apps. The [mobile app patch](apps.md#mobile-app-patch) shows actions and panels; pages open in the web client.
+- Plugin pages and user settings in the mobile apps. The [mobile app change](apps.md#mobile-app) shows actions and panels; pages open in the web client.
 - Plugin pages with their own HTML and scripts, in a sandboxed iframe, for what blocks cannot show.
 - Revoking a signing key. An author whose key was stolen cannot mark it as revoked; servers that trust it keep accepting it until the root user removes it.

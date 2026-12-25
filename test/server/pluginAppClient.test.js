@@ -47,7 +47,7 @@ function fakeServer(responses) {
   const request = async (method, path, body) => {
     calls.push({ method, path, body })
     const key = `${method} ${path}`
-    if (!(key in responses)) throw new Error(`HTTP 404 ${key}`)
+    if (!(key in responses)) throw Object.assign(new Error(`HTTP 404 ${key}`), { status: 404 })
     const value = responses[key]
     if (value instanceof Error) throw value
     return typeof value === 'function' ? value(body) : value
@@ -100,6 +100,20 @@ describe('pluginAppClient (docs/plugins/app-client)', () => {
     expect(client.isCompatible()).to.equal(false)
     expect(client.getExtensions('item.detail.actions')).to.deep.equal([])
     expect(client.getPages()).to.deep.equal([])
+  })
+
+  it('should keep the plugins when the server cannot be reached or refuses the request', async () => {
+    const responses = { 'GET /api/plugins/extensions?lang=pt-br': extensionsResponse() }
+    const client = createPluginAppClient({ request: fakeServer(responses).request, supported })
+    await client.load('pt-br')
+    for (const failure of [new Error('Network request failed'), Object.assign(new Error('Unauthorized'), { status: 401 }), Object.assign(new Error('oops'), { status: 500 })]) {
+      responses['GET /api/plugins/extensions?lang=fr'] = failure
+      expect(await client.load('fr').catch((error) => error)).to.equal(failure)
+      expect(client.getExtensions('item.detail.actions').map((action) => action.label)).to.deep.equal(['Problem melden', 'Add notes', 'Refresh'])
+    }
+    // Plugins were turned off since
+    expect(await client.load('de')).to.equal(false)
+    expect(client.getExtensions('item.detail.actions')).to.deep.equal([])
   })
 
   it('should run actions and load panels with the bodies and queries the server reads', async () => {

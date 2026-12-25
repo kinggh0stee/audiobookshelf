@@ -18,7 +18,8 @@ An app does not need to support everything. It says which features it can show, 
 const { createPluginAppClient } = require('./pluginAppClient')
 
 const client = createPluginAppClient({
-  // Sends a request with the user's token. Returns the response body, and throws an Error with the response text when the status is 400 or more.
+  // Sends a request with the user's token. Returns the response body. When the status is 400 or more, throws an Error
+  // with the response text as message and the status as `status`.
   request: (method, path, body) => api.request(method, path, body),
   supported: {
     extensionTargets: ['item.detail.actions', 'episode.actions', 'item.detail.panel'],
@@ -27,7 +28,8 @@ const client = createPluginAppClient({
   }
 })
 
-await client.load('de') // false when plugins are off, or the server uses a newer format
+// false when plugins are off, or the server uses a newer format. Throws when the server cannot be reached: try again later.
+await client.load('de')
 for (const extension of client.getExtensions('item.detail.actions')) {
   // extension.label is translated. extension.canRunInApp is false when its prompt needs a field the app cannot show.
 }
@@ -35,9 +37,9 @@ for (const extension of client.getExtensions('item.detail.actions')) {
 
 The tests in `test/server/pluginAppClient.test.js` run the client against the server's own form validation.
 
-### Mobile app patch
+### Mobile app
 
-A patch for the [mobile app](https://github.com/advplyr/audiobookshelf-app) uses the reference client to show plugin actions in the item and episode menus, prompts with form fields, and panels on the item page. It reloads them when the server sends `plugins_updated` and when the user changes the app's language. Actions that need a field the app cannot show offer to open the item in the web client. It does not show plugin pages or per-user plugin settings yet.
+Support in the [mobile app](https://github.com/advplyr/audiobookshelf-app) is a separate change in that repository, and is not part of the server. It uses the reference client to show plugin actions in the item and episode menus, prompts with form fields, and panels on the item page. It reloads them when the server sends `plugins_updated` and when the user changes the app's language. Actions that need a field the app cannot show offer to open the item in the web client. It does not show plugin pages or per-user plugin settings yet.
 
 ## Step by step
 
