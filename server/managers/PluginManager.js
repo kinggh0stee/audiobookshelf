@@ -8,7 +8,7 @@ const ServerEvents = require('../ServerEvents')
 const { version: serverVersion } = require('../../package.json')
 const { isSameOrSubPath } = require('../utils/fileUtils')
 const { validatePluginManifest, getDefaultFormValues, redactSecrets } = require('../utils/pluginManifest')
-const { hashPluginFolder, clearRequireCache } = require('../utils/pluginFiles')
+const { hashPluginFolderWithLinks, clearRequireCache } = require('../utils/pluginFiles')
 const { PluginError } = require('../utils/pluginError')
 const { redactUrlQuery } = require('../utils/pluginUrls')
 const { PluginHookError } = require('../utils/pluginProcess')
@@ -451,7 +451,14 @@ class PluginManager {
       const incompatibility = this.getIncompatibility(plugin.manifest)
       if (incompatibility) throw new Error(incompatibility)
 
-      if (!isDev) plugin.hash = await hashPluginFolder(plugin.path)
+      if (!isDev) {
+        const { hash, outsideLink } = await hashPluginFolderWithLinks(plugin.path)
+        plugin.hash = hash
+        // An isolated plugin can read everything in its folder, also what symlinks in it lead to, like the server's database
+        if (outsideLink && this.runsInOwnProcess(plugin)) {
+          throw new Error(`"${outsideLink}" is a symlink to outside the plugin folder. Plugins that run in their own process cannot have these: replace it with a copy of the files.`)
+        }
+      }
       plugin.instance = await Database.pluginModel.findByPk(plugin.manifest.id)
       plugin.status = this.getStoppedStatus(plugin)
     } catch (error) {
