@@ -233,14 +233,14 @@ Plugins for plugin API version 1 run in their own Node.js process, one for each 
 }
 ```
 
-| Permission     | Lets the plugin                                                                                                                      |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `network`      | Connect to these hosts, see [Network](#network)                                                                                      |
-| `events`       | Handle these [server events](#server-events)                                                                                         |
-| `libraryItems` | Read any library item with `context.libraryItems.get`                                                                                |
-| `users`        | Look up any user with `context.users.get`                                                                                            |
-| `fullAccess`   | Run inside the server process, with `context.internals` and full access to the database, the file system and the network. See below. |
-| `htmlPages`    | Show [HTML pages](#html-pages) with its own HTML and scripts, in a sandboxed frame                                                   |
+| Permission     | Lets the plugin                                                                                                                                                                   |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `network`      | Connect to these hosts, see [Network](#network)                                                                                                                                   |
+| `events`       | Handle these [server events](#server-events)                                                                                                                                      |
+| `libraryItems` | Read any library item with `context.libraryItems.get`                                                                                                                             |
+| `users`        | Look up any user with `context.users.get`. Without it, a plugin still gets the id, username and account type of users who saved settings for it, and of the user a hook runs for. |
+| `fullAccess`   | Run inside the server process, with `context.internals` and full access to the database, the file system and the network. See below.                                              |
+| `htmlPages`    | Show [HTML pages](#html-pages) with its own HTML and scripts, in a sandboxed frame                                                                                                |
 
 Without permissions, a plugin can use its own settings and storage, the settings and storage it keeps for each user, and its data folder. Hooks also get the user who ran an action, opened a page or sent a request, and what an extension was used on, whatever the permissions.
 

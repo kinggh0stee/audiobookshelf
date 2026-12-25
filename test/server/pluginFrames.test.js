@@ -15,7 +15,7 @@ const PluginManager = require('../../server/managers/PluginManager')
 const PluginController = require('../../server/controllers/PluginController')
 const { hashPluginFolder } = require('../../server/utils/pluginFiles')
 const { validatePluginManifest, getUnapprovedPermissions, describePermissions } = require('../../server/utils/pluginManifest')
-const { createFrameToken, verifyFrameToken, resolveUiFile, resolveSdkFile, FRAME_TOKEN_TTL_SECONDS, FRAME_CONTENT_SECURITY_POLICY } = require('../../server/utils/pluginFrames')
+const { createFrameToken, verifyFrameToken, resolveUiFile, resolveSdkFile, getFrameHeaders, getWebAppSecurityPolicy, FRAME_TOKEN_TTL_SECONDS, FRAME_CONTENT_SECURITY_POLICY } = require('../../server/utils/pluginFrames')
 
 const PLUGIN_ID = '7a1c3e52-9b0d-4f6e-8c21-3d5f7a9b1c2e'
 const SECRET = 'test-token-secret'
@@ -61,6 +61,29 @@ describe('Plugin HTML pages', () => {
       const { htmlPages, ...older } = none
       expect(getUnapprovedPermissions({ ...none, htmlPages: true }, older)).to.deep.equal({ ...none, htmlPages: true })
       expect(describePermissions({ ...none, htmlPages: true })).to.equal('show pages with its own HTML and scripts')
+    })
+  })
+
+  describe('policy of the web app', () => {
+    it('should keep frames in the web app on the server while plugins are on, because a page can navigate its own frame', () => {
+      expect(getWebAppSecurityPolicy({ allowIframe: false, pluginsEnabled: true })).to.equal("frame-ancestors 'self'; frame-src 'self' blob: data:")
+      expect(getWebAppSecurityPolicy({ allowIframe: true, pluginsEnabled: true })).to.equal("frame-src 'self' blob: data:")
+    })
+
+    it('should not change anything while plugins are off', () => {
+      expect(getWebAppSecurityPolicy({ allowIframe: false, pluginsEnabled: false })).to.equal("frame-ancestors 'self'")
+      expect(getWebAppSecurityPolicy({ allowIframe: true, pluginsEnabled: false })).to.be.null
+    })
+  })
+
+  describe('headers of frame files', () => {
+    it('should only let other sites around the frame when they can show the web app in a frame', () => {
+      const policy = (allowIframe) => getFrameHeaders({ allowIframe })['Content-Security-Policy'].split('; ')
+      expect(policy(false)).to.include("frame-ancestors 'self'")
+      // Everything else stays, like the sandbox
+      expect(policy(true)).to.deep.equal(policy(false).filter((directive) => !directive.startsWith('frame-ancestors')))
+      expect(policy(true)[0]).to.equal('sandbox allow-scripts allow-forms')
+      expect(getFrameHeaders({ allowIframe: true })['X-Content-Type-Options']).to.equal('nosniff')
     })
   })
 
