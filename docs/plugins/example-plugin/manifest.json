@@ -6,7 +6,7 @@
   "owner": "audiobookshelf",
   "description": "Lets users report problems with items and episodes, shows the reports to admins, and can send reports and finished items to a webhook. A starting point for writing your own plugin.",
   "descriptionKey": "PluginDescription",
-  "requiredServerVersion": ">=2.38.0",
+  "requiredServerVersion": ">=3.0.0",
   "permissions": {
     "network": [{ "configField": "webhookUrl" }],
     "events": ["mediaProgress.finished"],

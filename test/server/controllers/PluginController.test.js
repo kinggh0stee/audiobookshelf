@@ -466,7 +466,7 @@ describe('PluginController', () => {
         expect(context.series).to.include({ id: seriesId, name: 'Saga' })
         expect(context.libraryItemIds).to.deep.equal([allowedItemId])
         expect(context.libraryItem).to.be.null
-        expect(context.user).to.deep.equal({ id: user.id, username: 'user', type: 'user' })
+        expect(context.user).to.deep.equal({ id: user.id, username: 'user', type: 'user', permissions: { update: false, delete: false, download: true, upload: false } })
 
         // A series with only books the user cannot access is not found
         const notFound = makeRes()
@@ -734,7 +734,7 @@ describe('PluginController', () => {
       expect(res.body).to.deep.equal({ message: 'Saved' })
       const [context, pageName, action, data] = pageHooks.onPageAction.lastCall.args
       expect([pageName, action, data]).to.deep.equal(['overview', 'save', { count: 3 }])
-      expect(context.user).to.deep.equal({ id: user.id, username: 'user', type: 'user' })
+      expect(context.user).to.deep.equal({ id: user.id, username: 'user', type: 'user', permissions: { update: false, delete: false, download: true, upload: false } })
 
       res = makeRes()
       await PluginController.runPageAction(makeReq(user, 'overview', { body: { action: 'go', values: { from: 'client' } } }), res)

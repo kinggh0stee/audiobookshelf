@@ -91,6 +91,19 @@ describe('pluginBackupState', () => {
     expect(await Database.models.setting.findByPk(REPOSITORIES_SETTINGS_KEY)).to.equal(null)
   })
 
+  it('should keep plugins that were installed after the backup was made', async () => {
+    const source = { type: 'file', filename: 'b.zip' }
+    await replaceContents([{ id: PLUGIN_B, name: 'B', version: '1.2.0', approvedHash: 'hash-b', isEnabled: true, source, config: { a: 1 } }], null)
+    const state = await readPluginBackupState()
+    await replaceContents([{ id: PLUGIN_A, name: 'A', version: '1.0.0', approvedHash: 'hash-a', isEnabled: true }], null)
+    await restorePluginBackupState(state)
+
+    const row = await Database.pluginModel.findByPk(PLUGIN_B)
+    expect(row.toJSON()).to.deep.include({ name: 'B', version: '1.2.0', approvedHash: 'hash-b', isEnabled: true, source })
+    expect(row.config || null).to.equal(null)
+    expect((await Database.pluginModel.findByPk(PLUGIN_A)).approvedHash).to.equal(null)
+  })
+
   it('should remove all approvals when the state cannot be put back', async () => {
     await replaceContents([{ id: PLUGIN_A, name: 'A', version: '1.0.0', approvedHash: 'hash-a', isEnabled: true }], null)
     const state = await readPluginBackupState()

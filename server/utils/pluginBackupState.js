@@ -43,14 +43,20 @@ async function readPluginBackupState() {
  */
 async function restorePluginBackupState(state) {
   try {
+    const missingIds = new Set(state.plugins.keys())
     const rows = await Database.pluginModel.findAll()
     for (const row of rows) {
+      missingIds.delete(row.id)
       const previous = state.plugins.get(row.id) || { approvedHash: null, isEnabled: false, source: null, signingKey: null }
       if ((row.approvedHash || null) !== previous.approvedHash && row.approvedHash) {
         Logger.warn(`[PluginBackupState] The restored backup approves plugin "${row.name}" differently. Keeping the approval from before the restore.`)
       }
       row.set({ approvedHash: previous.approvedHash, isEnabled: previous.isEnabled, source: previous.source, signingKey: previous.signingKey })
       if (row.changed()) await row.save()
+    }
+    // Plugins that were installed after the backup was made. Their settings and stored data are gone, but they stay approved.
+    for (const id of missingIds) {
+      await Database.pluginModel.create({ id, ...state.plugins.get(id) })
     }
 
     for (const [key, value] of state.settings) {

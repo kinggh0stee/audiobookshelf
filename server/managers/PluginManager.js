@@ -11,6 +11,7 @@ const { validatePluginManifest, getDefaultFormValues, redactSecrets, EXTENSION_T
 const { hashPluginFolderWithContent, clearRequireCache } = require('../utils/pluginFiles')
 const { verifyPluginSignature, getKeyId } = require('../utils/pluginSignature')
 const { PluginError } = require('../utils/pluginError')
+const { redactUrlQuery } = require('../utils/pluginUrls')
 const { PluginHookError } = require('../utils/pluginProcess')
 const { PluginLogs, formatLogArgs } = require('../utils/pluginLogs')
 const { PAGE_BLOCK_TYPES } = require('../utils/pluginResults')
@@ -158,6 +159,8 @@ class PluginManager {
     this.processMemoryMb = DEFAULT_PROCESS_MEMORY_MB
     /** Node's permission model limits what plugin processes can read and write */
     this.hasPermissionModel = false
+    /** Without the permission model, still run plugins that should be isolated (env ALLOW_UNSANDBOXED_PLUGINS=1) */
+    this.allowUnsandboxed = false
     /** Starting, stopping, installing and removing plugins happen one at a time */
     this.lifecycleQueue = Promise.resolve()
     /** @type {Map<string, Promise<void>>} Writes to each plugin storage and each user's plugin data happen one at a time */
@@ -267,6 +270,7 @@ class PluginManager {
    * @param {number} [options.unresponsiveTimeoutMs] A plugin process that does not answer pings for this long is restarted
    * @param {number[]} [options.restartDelaysMs] Wait before each restart of a plugin process that crashed
    * @param {number} [options.processMemoryMb] Heap size limit of each plugin process. Defaults to env PLUGIN_MEMORY_LIMIT_MB or 512.
+   * @param {boolean} [options.allowUnsandboxed] Run plugins that should be isolated when this server cannot isolate them. Defaults to env ALLOW_UNSANDBOXED_PLUGINS=1.
    * @param {boolean} [options.watchDevPlugins] Reload development plugins when their files change
    * @param {number} [options.devReloadDelayMs] Wait for changes to stop for this long before reloading development plugins
    */
@@ -283,6 +287,7 @@ class PluginManager {
     unresponsiveTimeoutMs = DEFAULT_UNRESPONSIVE_TIMEOUT_MS,
     restartDelaysMs = DEFAULT_RESTART_DELAYS_MS,
     processMemoryMb = Number(process.env.PLUGIN_MEMORY_LIMIT_MB) || DEFAULT_PROCESS_MEMORY_MB,
+    allowUnsandboxed = process.env.ALLOW_UNSANDBOXED_PLUGINS === '1',
     watchDevPlugins = true,
     devReloadDelayMs = DEFAULT_DEV_RELOAD_DELAY_MS
   } = {}) {
@@ -302,6 +307,7 @@ class PluginManager {
       this.restartDelaysMs = restartDelaysMs
       this.processMemoryMb = processMemoryMb
       this.hasPermissionModel = !!this.getPermissionFlag()
+      this.allowUnsandboxed = !!allowUnsandboxed
       if (!this.enabled) {
         Logger.debug('[PluginManager] Plugins are not enabled (set ALLOW_PLUGINS=1 to enable)')
         return
@@ -313,7 +319,8 @@ class PluginManager {
       this.devPluginsPath = devPath ? Path.resolve(devPath) : null
       Logger.info(`[PluginManager] Plugins are enabled. Loading plugins from "${this.pluginsPath}"${this.devPluginsPath ? ` and development plugins from "${this.devPluginsPath}"` : ''}`)
       if (!this.hasPermissionModel) {
-        Logger.warn('[PluginManager] Node.js permission model is not available: plugins that run in their own process can read and write the same files as the server')
+        if (this.allowUnsandboxed) Logger.warn('[PluginManager] Node.js permission model is not available, and ALLOW_UNSANDBOXED_PLUGINS is set: plugins that run in their own process can do everything the server can')
+        else Logger.warn('[PluginManager] Node.js permission model is not available: plugins that need to run isolated will not start')
       }
 
       try {
@@ -462,6 +469,10 @@ class PluginManager {
     if (manifest.requiredServerVersion && !semver.satisfies(serverVersion, manifest.requiredServerVersion, { includePrerelease: true })) {
       return `Requires server version "${manifest.requiredServerVersion}" but server is v${serverVersion}`
     }
+    // The root user approves these plugins because of the limits, so without them they do not run
+    if (this.runsInOwnProcess({ manifest }) && !this.hasPermissionModel && !this.allowUnsandboxed) {
+      return 'This server cannot isolate plugins, because it runs from a single-file executable without the Node.js permission model. Run the server with Docker or Node.js instead, or set ALLOW_UNSANDBOXED_PLUGINS=1 to run this plugin with access to everything the server can access.'
+    }
     return null
   }
 
@@ -512,6 +523,10 @@ class PluginManager {
         const hashes = await hashPluginFolderWithContent(plugin.path)
         plugin.hash = hashes.hash
         plugin.contentHash = hashes.contentHash
+        // An isolated plugin can read everything in its folder, also what symlinks in it lead to, like the server's database
+        if (hashes.outsideLink && this.runsInOwnProcess(plugin)) {
+          throw new Error(`"${hashes.outsideLink}" is a symlink to outside the plugin folder. Plugins that run in their own process cannot have these: replace it with a copy of the files.`)
+        }
         plugin.signature = await verifyPluginSignature(plugin.path, { id: plugin.manifest.id, version: plugin.manifest.version, ...hashes })
       }
       plugin.instance = await Database.pluginModel.findByPk(plugin.manifest.id)
@@ -665,6 +680,8 @@ class PluginManager {
     plugin.process = null
     if (pluginProcess) await pluginProcess.stop()
     clearRequireCache(await this.getFolderPaths(plugin))
+    // Writes the plugin made before it stopped are saved before it can start again and read its storage
+    if (plugin.manifest) await this.storageQueues.get(`plugin:${plugin.manifest.id}`)
   }
 
   /** Stop all running plugins, e.g. when the server stops. Does not change whether they are enabled. */
@@ -688,15 +705,31 @@ class PluginManager {
 
   /**
    * Read the plugin folders again and start the plugins that are approved and enabled.
-   * Used after a backup is restored, and by the root user to pick up plugins copied into the plugins folder.
+   * Used by the root user to pick up plugins copied into the plugins folder.
    */
   reloadAll() {
+    return this.whileStopped(async () => {})
+  }
+
+  /**
+   * Stop all plugins, run `fn`, then read the plugin folders again and start the plugins that are approved and
+   * enabled, also when `fn` fails. No plugin is started, stopped or installed meanwhile.
+   *
+   * @template T
+   * @param {() => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  whileStopped(fn) {
+    if (!this.enabled) return fn()
     return this.runExclusive(async () => {
-      if (!this.enabled) return
       await this.stopAll()
-      this.plugins = []
-      await this.loadAll()
-      this.notifyPluginsChanged()
+      try {
+        return await fn()
+      } finally {
+        this.plugins = []
+        await this.loadAll()
+        this.notifyPluginsChanged()
+      }
     })
   }
 
@@ -892,7 +925,8 @@ class PluginManager {
       wasApproved: !!instance?.approvedHash,
       isEnabled: !!instance?.isEnabled,
       hasRecord: !!instance,
-      source: instance?.source || null,
+      // The link of the repository can have an access token in it
+      source: instance?.source ? { ...instance.source, ...(instance.source.repositoryUrl ? { repositoryUrl: redactUrlQuery(instance.source.repositoryUrl) } : {}) } : null,
       manifest,
       config,
       secretsSet,

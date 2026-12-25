@@ -310,6 +310,35 @@ describe('PluginInstallManager', () => {
       expect(record.source).to.not.have.property('url')
     })
 
+    it('should warn before a plugin from somewhere else or an older version replaces the installed one', async () => {
+      const stageLink = async (path, version) => PluginInstallManager.stageFromUrl((await serveZip(path, pluginFiles({ version }))).url)
+      const getWarnings = (staged) => PluginInstallManager.toStagedJSON(staged).warnings
+
+      const first = await stageLink('/author/plugin/v1/plugin.zip?token=secret', '1.0.0')
+      expect(getWarnings(first)).to.deep.equal([])
+      const { plugin } = await PluginInstallManager.installStaged(first.id, {})
+      expect(plugin.instance.source.url).to.equal(`${baseUrl}/author/plugin/v1/plugin.zip?…`)
+
+      // An update from the same place
+      const update = await stageLink('/author/plugin/v2/plugin.zip', '2.0.0')
+      expect(getWarnings(update)).to.deep.equal([])
+      await PluginInstallManager.installStaged(update.id, {})
+
+      const fork = await stageLink('/someone/plugin/v3/plugin.zip', '3.0.0')
+      expect(getWarnings(fork)).to.have.length(1)
+      expect(getWarnings(fork)[0]).to.match(/came from ".*\/author\/plugin\/v2\/plugin\.zip", and this version comes from somewhere else.*saved passwords/)
+
+      const { file } = await uploadZip(pluginFiles({ version: '1.5.0' }))
+      const older = await PluginInstallManager.stageFromUpload(file)
+      expect(getWarnings(older)).to.have.length(2)
+      expect(getWarnings(older)[1]).to.match(/^Version 1\.5\.0 is older than the installed version 2\.0\.0\./)
+
+      // The root user can still choose it, and the plugin's log keeps the warnings
+      expect((await PluginInstallManager.installStaged(older.id, {})).plugin.manifest.version).to.equal('1.5.0')
+      expect(PluginManager.logs.get(PLUGIN_ID).filter((entry) => entry.level === 'warn')).to.have.length(2)
+      expect(JSON.stringify([Logger.info.args, Logger.warn.args])).to.not.include('secret')
+    })
+
     it('should leave a plugin waiting for approval unless its permissions were shown', async () => {
       const permissions = { network: ['api.example.com'] }
       const { file } = await uploadZip(pluginFiles({ permissions }))

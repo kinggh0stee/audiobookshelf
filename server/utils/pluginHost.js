@@ -21,6 +21,103 @@ const Path = require('path')
 const ReflectApply = Reflect.apply
 const STORAGE_KEY_MAX_LENGTH = 200
 
+// Node marks a genuinely pre-normalized [options, callback] argument array (passed by net.connect
+// and the http/https agents) with this internal symbol. Without the symbol, net.Socket.connect
+// treats the array itself as the options object, reading host/port/path from the array's own
+// properties. The guard must look where net actually looks: otherwise a plugin can pass an array
+// that carries an allowed host as its element [0] while net dials a different host set as the
+// array's own property (see getConnectOptions).
+const NORMALIZED_ARGS_SYMBOL = (() => {
+  try {
+    return Object.getOwnPropertySymbols(net._normalizeArgs([])).find((symbol) => symbol.description === 'normalizedArgs') || null
+  } catch {
+    return null
+  }
+})()
+const CONNECT_OPTION_KEYS = ['host', 'port', 'path', 'fd', 'handle', 'localAddress', 'localPort']
+// Fields that decide where a connection goes (or that skip the host check). The guard reads each once
+// into a primitive and forces it as an own data property on the snapshot it passes to net, so a getter
+// or a polluted prototype cannot show one value to the guard and another to net.
+const DESTINATION_KEYS = ['host', 'port', 'path', 'fd', 'handle', 'lookup']
+
+/**
+ * Stop plugin code from signalling the server (parent) process. Node's permission model does not
+ * restrict signals, so without this a plugin could run `process.kill(process.ppid, 'SIGUSR1')` or
+ * `process._debugProcess(process.ppid)` to open an unauthenticated inspector on the server, then
+ * run code inside it, or `process.kill(process.ppid, 'SIGKILL')` to stop the server. These are
+ * replaced before any plugin code is required, with throwing stubs the plugin cannot overwrite or
+ * get back (`process.binding` and native addons are denied under the permission model).
+ */
+function hardenProcessSignals() {
+  for (const name of ['kill', '_kill', '_debugProcess', '_debugEnd']) {
+    const blockedSignalMethod = function () {
+      throw new Error(`Plugin cannot call process.${name}`)
+    }
+    try {
+      Object.defineProperty(process, name, { value: blockedSignalMethod, writable: false, configurable: false, enumerable: false })
+    } catch {
+      // Already non-configurable on this Node.js build: leave it as is
+    }
+  }
+}
+
+// Messages to and from the server travel over a pipe (fd 3) with length-prefixed framing instead of
+// Node's IPC channel, so that raw bytes a plugin might write to a file descriptor cannot crash the
+// server's message parser. Must match pluginProcess.js.
+const MESSAGE_HEADER_BYTES = 4
+const MAX_MESSAGE_BYTES = 8 * 1024 * 1024
+
+/**
+ * @param {Object} message
+ * @returns {Buffer}
+ */
+function frameMessage(message) {
+  const body = Buffer.from(JSON.stringify(message), 'utf8')
+  const header = Buffer.allocUnsafe(MESSAGE_HEADER_BYTES)
+  header.writeUInt32BE(body.length, 0)
+  return Buffer.concat([header, body])
+}
+
+/**
+ * @param {(message: *) => void} onMessage
+ * @param {(error: Error) => void} onError called once on any framing fault, after which it stops
+ * @returns {(chunk: Buffer) => void}
+ */
+function createMessageReader(onMessage, onError) {
+  let buffer = Buffer.alloc(0)
+  let bodyLength = -1
+  let broken = false
+  return (chunk) => {
+    if (broken) return
+    buffer = buffer.length ? Buffer.concat([buffer, chunk]) : chunk
+    while (true) {
+      if (bodyLength < 0) {
+        if (buffer.length < MESSAGE_HEADER_BYTES) return
+        bodyLength = buffer.readUInt32BE(0)
+        buffer = buffer.subarray(MESSAGE_HEADER_BYTES)
+        if (bodyLength > MAX_MESSAGE_BYTES) {
+          broken = true
+          onError(new Error(`message of ${bodyLength} bytes exceeds the ${MAX_MESSAGE_BYTES} byte limit`))
+          return
+        }
+      }
+      if (buffer.length < bodyLength) return
+      const body = buffer.subarray(0, bodyLength)
+      buffer = buffer.subarray(bodyLength)
+      bodyLength = -1
+      let message
+      try {
+        message = JSON.parse(body.toString('utf8'))
+      } catch (error) {
+        broken = true
+        onError(error)
+        return
+      }
+      onMessage(message)
+    }
+  }
+}
+
 /**
  * @typedef HostPattern
  * @property {boolean} anyHost
@@ -93,14 +190,45 @@ function isHostAllowed(patterns, host, port) {
 }
 
 /**
+ * The options value net.Socket.prototype.connect will actually use, from the arguments of connect.
+ * net.connect and the http/https agents pass a pre-normalized [options, callback] array, marked with
+ * NORMALIZED_ARGS_SYMBOL; only then is element [0] the options. Any other array is used by net as the
+ * options object itself, so it is returned as is (its own host/port/path are read in getConnectTarget).
+ *
+ * @param {any[]} args
+ * @returns {*}
+ */
+function getConnectOptions(args) {
+  const first = args[0]
+  if (!Array.isArray(first)) return first
+  const preNormalized = NORMALIZED_ARGS_SYMBOL ? first[NORMALIZED_ARGS_SYMBOL] : !CONNECT_OPTION_KEYS.some((key) => Object.prototype.hasOwnProperty.call(first, key))
+  return preNormalized ? first[0] : first
+}
+
+/**
+ * The connect listener net.Socket.prototype.connect would use, so it survives rebuilding the call
+ * from a snapshot. For a pre-normalized [options, callback] array it is element 1; otherwise the last
+ * argument when it is a function.
+ *
+ * @param {any[]} args
+ * @returns {Function|undefined}
+ */
+function getConnectCallback(args) {
+  const first = args[0]
+  const preNormalized = Array.isArray(first) && (NORMALIZED_ARGS_SYMBOL ? first[NORMALIZED_ARGS_SYMBOL] : !CONNECT_OPTION_KEYS.some((key) => Object.prototype.hasOwnProperty.call(first, key)))
+  if (preNormalized) return typeof first[1] === 'function' ? first[1] : undefined
+  const last = args[args.length - 1]
+  return typeof last === 'function' ? last : undefined
+}
+
+/**
  * Where a net.Socket connect call goes, from the arguments of socket.connect
  *
  * @param {any[]} args
  * @returns {{ path: string } | { host: string, port: number }}
  */
 function getConnectTarget(args) {
-  // net.connect and http agents pass arguments that net normalized before: [options, callback]
-  let options = Array.isArray(args[0]) ? args[0][0] : args[0]
+  const options = getConnectOptions(args)
   if (options !== null && typeof options === 'object') {
     if (options.path !== undefined && options.path !== null) return { path: String(options.path) }
     return { host: options.host ? String(options.host) : 'localhost', port: Number(options.port) }
@@ -133,19 +261,73 @@ function networkError(message) {
 function installNetworkGuard(getAllowedHosts, pluginName) {
   const originalConnect = net.Socket.prototype.connect
   const guardedConnect = function connect(...args) {
-    const target = getConnectTarget(args)
+    const allowedHosts = getAllowedHosts()
+    // A plugin allowed every host ("*") is trusted broadly, so these escape hatches are only blocked otherwise.
+    const anyHostAllowed = allowedHosts.some((pattern) => pattern.anyHost && pattern.port === null)
+    const rawOptions = getConnectOptions(args)
+    const callback = getConnectCallback(args)
     let error = null
-    if ('path' in target) {
-      error = networkError(`Plugin "${pluginName}" cannot connect to the local socket "${target.path}"`)
-    } else if (!isHostAllowed(getAllowedHosts(), target.host, target.port)) {
-      error = networkError(`Plugin "${pluginName}" cannot connect to ${target.host}:${target.port}. Add the host to "permissions.network" in manifest.json.`)
+    let target = null
+    // What is finally passed to net. Built from a one-time snapshot so net cannot re-read a getter.
+    let callArgs = args
+
+    if (rawOptions !== null && typeof rawOptions === 'object') {
+      // One read of each destination field (a getter fires at most once)
+      const host = rawOptions.host
+      const port = rawOptions.port
+      const path = rawOptions.path
+      const lookup = rawOptions.lookup
+      const fd = rawOptions.fd
+      const handle = rawOptions.handle
+
+      // A custom DNS lookup can resolve an allowed name to any address; an fd or handle skips the host check.
+      if (!anyHostAllowed && typeof lookup === 'function') error = networkError(`Plugin "${pluginName}" cannot connect with a custom DNS lookup`)
+      else if (!anyHostAllowed && fd !== undefined && fd !== null) error = networkError(`Plugin "${pluginName}" cannot connect using a file descriptor`)
+      else if (!anyHostAllowed && handle !== undefined && handle !== null) error = networkError(`Plugin "${pluginName}" cannot connect using an existing handle`)
+
+      // Copy the other options once, then set every destination field as an own primitive, so neither a
+      // getter nor a polluted prototype can change what net reads when it dials.
+      const safeOptions = {}
+      for (const key of Object.keys(rawOptions)) {
+        if (!DESTINATION_KEYS.includes(key)) safeOptions[key] = rawOptions[key]
+      }
+      safeOptions.lookup = anyHostAllowed && typeof lookup === 'function' ? lookup : undefined
+      safeOptions.fd = anyHostAllowed ? fd : undefined
+      safeOptions.handle = anyHostAllowed ? handle : undefined
+      if (path !== undefined && path !== null) {
+        safeOptions.path = String(path)
+        safeOptions.host = undefined
+        safeOptions.port = undefined
+        target = { path: safeOptions.path }
+      } else {
+        safeOptions.path = undefined
+        safeOptions.host = host ? String(host) : 'localhost'
+        safeOptions.port = Number(port)
+        target = { host: safeOptions.host, port: safeOptions.port }
+      }
+      callArgs = callback ? [safeOptions, callback] : [safeOptions]
+    } else if (typeof rawOptions === 'string' && !/^\d+$/.test(rawOptions)) {
+      target = { path: rawOptions }
+    } else {
+      const host = typeof args[1] === 'string' && args[1] ? args[1] : 'localhost'
+      const port = Number(rawOptions)
+      target = { host, port }
+      callArgs = callback ? [port, host, callback] : [port, host]
+    }
+
+    if (!error) {
+      if ('path' in target) {
+        error = networkError(`Plugin "${pluginName}" cannot connect to the local socket "${target.path}"`)
+      } else if (!isHostAllowed(allowedHosts, target.host, target.port)) {
+        error = networkError(`Plugin "${pluginName}" cannot connect to ${target.host}:${target.port}. Add the host to "permissions.network" in manifest.json.`)
+      }
     }
     if (error) {
       // Fail the way a refused connection fails
       process.nextTick(() => this.destroy(error))
       return this
     }
-    return ReflectApply(originalConnect, this, args)
+    return ReflectApply(originalConnect, this, callArgs)
   }
   Object.defineProperty(net.Socket.prototype, 'connect', { value: guardedConnect, writable: false, configurable: false, enumerable: false })
 
@@ -195,10 +377,13 @@ function checkStorageKey(key) {
  * Key-value storage like the server's (pluginApi.js createStorageApi): reads come from a copy here,
  * writes go to the server, which saves them and sends back the saved object.
  *
- * @param {() => Object} read
- * @param {(change: { key: string, value?: * }) => Promise<void>} write
+ * @param {Object} backend
+ * @param {() => Object} backend.read
+ * @param {(change: { key: string, value?: * }) => Promise<void>} backend.write
+ * @param {(fn: () => Promise<void>) => Promise<void>} backend.enqueue runs fn after the earlier writes to the same storage
+ * @param {() => Promise<void>} [backend.refresh] gets the stored values again, when "read" can be behind
  */
-function createStorageApi(read, write) {
+function createStorageApi({ read, write, enqueue, refresh }) {
   return {
     get: (key) => {
       checkStorageKey(key)
@@ -208,19 +393,66 @@ function createStorageApi(read, write) {
     getAll: () => structuredClone(read()),
     set: async (key, value) => {
       checkStorageKey(key)
-      if (value === undefined) return write({ key })
+      if (value === undefined) return enqueue(() => write({ key }))
       const jsonValue = toJson(value)
       if (jsonValue === undefined) throw new Error('value must be JSON (string, number, boolean, null, array or object)')
-      return write({ key, value: jsonValue })
+      return enqueue(() => write({ key, value: jsonValue }))
+    },
+    update: async (key, fn) => {
+      checkStorageKey(key)
+      if (typeof fn !== 'function') throw new Error('update needs a function that returns the new value')
+      return enqueue(async () => {
+        if (refresh) await refresh()
+        const storage = read()
+        const value = fn(Object.prototype.hasOwnProperty.call(storage, key) ? structuredClone(storage[key]) : undefined)
+        if (value === undefined) return write({ key })
+        if (typeof value?.then === 'function') throw new Error('The function for update cannot be async: get what it needs first')
+        const jsonValue = toJson(value)
+        if (jsonValue === undefined) throw new Error('value must be JSON (string, number, boolean, null, array or object)')
+        return write({ key, value: jsonValue })
+      })
     },
     delete: async (key) => {
       checkStorageKey(key)
-      return write({ key })
+      return enqueue(() => write({ key }))
     }
   }
 }
 
+/**
+ * @returns {(key: string, fn: () => Promise<void>) => Promise<void>} runs functions with the same key one after another
+ */
+function createQueues() {
+  /** @type {Map<string, Promise<void>>} */
+  const queues = new Map()
+  return (key, fn) => {
+    const result = (queues.get(key) || Promise.resolve()).then(fn)
+    const settled = result.catch(() => {})
+    queues.set(key, settled)
+    settled.then(() => {
+      if (queues.get(key) === settled) queues.delete(key)
+    })
+    return result
+  }
+}
+
 function startHost() {
+  // Block signals to the server process before any plugin code can run (see hardenProcessSignals)
+  hardenProcessSignals()
+
+  // Close the ipc channel fork gives us (fd 3): we never use it, and Node's ipc parser would crash
+  // the server if a plugin wrote raw bytes to it. Messages go over the framed pipe on fd 4 instead.
+  try {
+    if (process.channel) process.disconnect()
+  } catch {
+    // No ipc channel (should not happen under fork): nothing to close
+  }
+  const channel = new net.Socket({ fd: 4, readable: true, writable: true })
+  const onServerGone = () => process.exit(0)
+  channel.on('error', onServerGone)
+  channel.on('close', onServerGone)
+  channel.on('end', onServerGone)
+
   /** Set by the start message */
   let state = null
   /** @type {HostPattern[]} */
@@ -233,9 +465,15 @@ function startHost() {
   const runningHooks = new Map()
   /** @type {Map<string, Set<{ handler: Function }>>} */
   const eventHandlers = new Map()
+  const enqueueWrite = createQueues()
 
   const send = (message) => {
-    if (process.connected) process.send(message)
+    if (channel.destroyed || !channel.writable) return
+    try {
+      channel.write(frameMessage(message))
+    } catch {
+      // The server is gone; the close handler ends the process
+    }
   }
 
   /**
@@ -264,22 +502,29 @@ function startHost() {
    */
   const createUserStorageApi = (userId, storage) => {
     let snapshot = isPlainObject(storage) ? storage : {}
-    return createStorageApi(
-      () => snapshot,
-      async (change) => {
+    return createStorageApi({
+      read: () => snapshot,
+      write: async (change) => {
         const result = await callServer('userStorage.write', { userId, ...change })
         snapshot = result.storage
+      },
+      enqueue: (fn) => enqueueWrite(`user:${userId}`, fn),
+      // Another hook can have changed the user's storage since this one started
+      refresh: async () => {
+        const result = await callServer('users.storage', { userId })
+        snapshot = result.storage
       }
-    )
+    })
   }
 
-  const pluginStorage = createStorageApi(
-    () => state.storage,
-    async (change) => {
+  const pluginStorage = createStorageApi({
+    read: () => state.storage,
+    write: async (change) => {
       const result = await callServer('storage.write', change)
       state.storage = result.storage
-    }
-  )
+    },
+    enqueue: (fn) => enqueueWrite('plugin', fn)
+  })
 
   const events = {
     on: (name, handler) => {
@@ -319,7 +564,11 @@ function startHost() {
       storage: pluginStorage,
       getConfig: () => structuredClone(state.config),
       libraryItems: {
-        get: (id) => callServer('libraryItems.get', { id })
+        get: async (id, options) => {
+          if (options !== undefined && !isPlainObject(options)) throw new Error('The options of libraryItems.get must be an object, like { userId: context.user.id }')
+          // undefined is left out of JSON, and without a userId the server does not check what a user can access
+          return callServer('libraryItems.get', options && 'userId' in options ? { id, userId: options.userId ?? null } : { id })
+        }
       },
       users: {
         get: (id) => callServer('users.get', { id }),
@@ -400,7 +649,7 @@ function startHost() {
     }
   }
 
-  process.on('message', (message) => {
+  const handleServerMessage = (message) => {
     if (!isPlainObject(message)) return
     switch (message.type) {
       case 'start':
@@ -436,9 +685,9 @@ function startHost() {
         process.exit(0)
         break
     }
-  })
-  // The server stopped or crashed
-  process.on('disconnect', () => process.exit(0))
+  }
+
+  channel.on('data', createMessageReader(handleServerMessage, () => process.exit(1)))
   send({ type: 'ready' })
 }
 

@@ -2,6 +2,8 @@ const Path = require('path')
 const crypto = require('crypto')
 const axios = require('axios')
 const semver = require('semver')
+const { Transform } = require('stream')
+const { pipeline } = require('stream/promises')
 const uuidv4 = require('uuid').v4
 
 const fs = require('../libs/fsExtra')
@@ -11,6 +13,7 @@ const Database = require('../Database')
 const PluginManager = require('./PluginManager')
 const { version: serverVersion } = require('../../package.json')
 const { SUPPORTED_API_VERSIONS, validatePermissions } = require('../utils/pluginManifest')
+const { redactUrlQuery } = require('../utils/pluginUrls')
 const { normalizePublicKey, getKeyId } = require('../utils/pluginSignature')
 
 /** Key of the settings row that stores the list of plugin repositories */
@@ -26,6 +29,8 @@ const INDEX_CACHE_MAX_AGE_MS = 15 * 60 * 1000
 /** Limits for a plugin download */
 const DOWNLOAD_MAX_BYTES = 100 * 1024 * 1024
 const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000
+const MAX_REDIRECTS = 5
+const REDIRECT_STATUSES = [301, 302, 303, 307, 308]
 const ZIP_MAX_ENTRIES = 10000
 const ZIP_MAX_UNCOMPRESSED_BYTES = 300 * 1024 * 1024
 
@@ -89,6 +94,32 @@ function toHttpUrl(value, baseUrl) {
   } catch {
     return null
   }
+}
+
+class InsecureRedirectError extends Error {}
+
+/**
+ * Get a url and follow its redirects. A https url must not redirect to http, where anyone on the network path could
+ * change the answer, and send the server on to a https url of their own. So every redirect is checked, not only the last.
+ * axios has a hook for that, but setting it turns off the HTTP(S)_PROXY settings for the redirects.
+ *
+ * @param {string} url
+ * @param {Object} config for axios
+ * @param {string} insecureMessage error message for a redirect from https to http
+ * @returns {Promise<import('axios').AxiosResponse>} with status 200
+ */
+async function getWithRedirects(url, config, insecureMessage) {
+  let currentUrl = url
+  for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
+    const response = await axios.get(currentUrl, { ...config, maxRedirects: 0, validateStatus: (status) => status === 200 || REDIRECT_STATUSES.includes(status) })
+    if (!REDIRECT_STATUSES.includes(response.status)) return response
+    if (typeof response.data?.destroy === 'function') response.data.destroy()
+    const nextUrl = toHttpUrl(response.headers.location, currentUrl)
+    if (!nextUrl) throw new Error(`the server answered with HTTP ${response.status} without a usable address`)
+    if (url.startsWith('https:') && !nextUrl.startsWith('https:')) throw new InsecureRedirectError(insecureMessage)
+    currentUrl = nextUrl
+  }
+  throw new Error('there were too many redirects')
 }
 
 /**
@@ -295,22 +326,19 @@ class PluginRepositoryManager {
   async fetchIndex(url) {
     let response = null
     try {
-      response = await axios.get(url, {
-        timeout: this.indexTimeoutMs,
-        maxContentLength: INDEX_MAX_BYTES,
-        maxRedirects: 5,
-        responseType: 'arraybuffer',
-        headers: { ...this.requestHeaders, Accept: 'application/json' },
-        validateStatus: (status) => status === 200
-      })
+      response = await getWithRedirects(
+        url,
+        {
+          timeout: this.indexTimeoutMs,
+          maxContentLength: INDEX_MAX_BYTES,
+          responseType: 'arraybuffer',
+          headers: { ...this.requestHeaders, Accept: 'application/json' }
+        },
+        'The repository redirected from https to http'
+      )
     } catch (error) {
+      if (error instanceof InsecureRedirectError) throw error
       throw new Error(`Could not load the repository index: ${describeRequestError(error)}`)
-    }
-
-    // A https repository must not redirect to http
-    const finalUrl = response.request?.res?.responseUrl
-    if (url.startsWith('https:') && typeof finalUrl === 'string' && !finalUrl.startsWith('https:')) {
-      throw new Error('The repository redirected from https to http')
     }
 
     let json = null
@@ -344,7 +372,7 @@ class PluginRepositoryManager {
       result.index = await this.fetchIndex(repository.url)
     } catch (error) {
       result.error = error.message
-      Logger.warn(`[PluginRepositoryManager] Repository "${repository.url}": ${error.message}`)
+      Logger.warn(`[PluginRepositoryManager] Repository "${redactUrlQuery(repository.url)}": ${error.message}`)
     }
     this.indexCache.set(repository.id, result)
     return result
@@ -376,7 +404,7 @@ class PluginRepositoryManager {
       const repository = { id: uuidv4(), url, name: index.name, addedAt: Date.now() }
       await this.saveRepositories([...repositories, repository])
       this.indexCache.set(repository.id, { url, index, error: null, fetchedAt: Date.now() })
-      Logger.info(`[PluginRepositoryManager] Added plugin repository "${index.name}" (${url})`)
+      Logger.info(`[PluginRepositoryManager] Added plugin repository "${index.name}" (${redactUrlQuery(url)})`)
       return repository
     })
   }
@@ -395,7 +423,7 @@ class PluginRepositoryManager {
       if (!repository) throw new PluginError(404, 'Repository not found')
       await this.saveRepositories(repositories.filter((repo) => repo !== repository))
       this.indexCache.delete(id)
-      Logger.info(`[PluginRepositoryManager] Removed plugin repository "${repository.name}" (${repository.url})`)
+      Logger.info(`[PluginRepositoryManager] Removed plugin repository "${repository.name}" (${redactUrlQuery(repository.url)})`)
     })
   }
 
@@ -406,7 +434,7 @@ class PluginRepositoryManager {
   toRepositoryJSON(repository, cachedIndex) {
     return {
       id: repository.id,
-      url: repository.url,
+      url: redactUrlQuery(repository.url),
       name: cachedIndex?.index?.name || repository.name,
       description: cachedIndex?.index?.description || null,
       addedAt: repository.addedAt,
@@ -449,6 +477,7 @@ class PluginRepositoryManager {
     const installed = PluginManager.getPlugin(plugin.id)
     const releases = plugin.releases.map((release) => ({
       ...release,
+      downloadUrl: redactUrlQuery(release.downloadUrl),
       incompatibility: getReleaseIncompatibility(release),
       // 1 newer than the installed version, 0 the same, -1 older, null when not installed
       installedComparison: installed ? semver.compare(release.version, installed.manifest.version) : null
@@ -515,22 +544,19 @@ class PluginRepositoryManager {
     try {
       let response = null
       try {
-        response = await axios.get(url, {
-          responseType: 'stream',
-          timeout: this.indexTimeoutMs,
-          maxRedirects: 5,
-          headers: this.requestHeaders,
-          signal: controller.signal,
-          validateStatus: (status) => status === 200
-        })
+        response = await getWithRedirects(
+          url,
+          {
+            responseType: 'stream',
+            timeout: this.indexTimeoutMs,
+            headers: this.requestHeaders,
+            signal: controller.signal
+          },
+          'The download redirected from https to http'
+        )
       } catch (error) {
+        if (error instanceof InsecureRedirectError) throw error
         throw new Error(`Could not download the plugin: ${describeRequestError(error)}`)
-      }
-      // A https link must not redirect to http, where the plugin could be changed on the way
-      const finalUrl = response.request?.res?.responseUrl
-      if (url.startsWith('https:') && typeof finalUrl === 'string' && !finalUrl.startsWith('https:')) {
-        response.data.destroy()
-        throw new Error('The download redirected from https to http')
       }
 
       const hash = crypto.createHash('sha256')
@@ -561,7 +587,10 @@ class PluginRepositoryManager {
   }
 
   /**
-   * Extract a plugin zip, checking the number and size of its files first
+   * Extract a plugin zip, checking the number and size of its files first.
+   * The sizes in a zip are only what its maker wrote there, and node-stream-zip does not check them for entries
+   * with a data descriptor, so the bytes are counted while they are written: a small zip that unpacks to far
+   * more than it says must not fill the disk.
    *
    * @param {string} zipPath
    * @param {string} outputPath
@@ -577,7 +606,25 @@ class PluginRepositoryManager {
       if (uncompressedBytes > ZIP_MAX_UNCOMPRESSED_BYTES) {
         throw new Error(`its files are bigger than ${Math.round(ZIP_MAX_UNCOMPRESSED_BYTES / 1024 / 1024)} MB`)
       }
-      await zip.extract(null, outputPath)
+      for (const entry of entries) {
+        // node-stream-zip refused names with "..", backslashes and absolute paths when it read the entries
+        const entryPath = Path.join(outputPath, entry.name)
+        if (entry.isDirectory) {
+          await fs.ensureDir(entryPath)
+          continue
+        }
+        await fs.ensureDir(Path.dirname(entryPath))
+        let bytes = 0
+        const checkSize = new Transform({
+          transform(chunk, encoding, callback) {
+            bytes += chunk.length
+            if (bytes > entry.size) callback(new Error(`"${entry.name}" is bigger than the zip says`))
+            else callback(null, chunk)
+          }
+        })
+        await pipeline(await zip.stream(entry), checkSize, fs.createWriteStream(entryPath))
+        if (bytes !== entry.size) throw new Error(`"${entry.name}" is smaller than the zip says`)
+      }
     } catch (error) {
       throw new Error(`${what} is not a usable zip file: ${error.message}`)
     } finally {
@@ -641,7 +688,7 @@ class PluginRepositoryManager {
     }
     checkExisting(PluginManager.getPlugin(repoPlugin.id))
 
-    Logger.info(`[PluginRepositoryManager] Downloading "${repoPlugin.name}" v${release.version} from "${release.downloadUrl}"`)
+    Logger.info(`[PluginRepositoryManager] Downloading "${repoPlugin.name}" v${release.version} from "${redactUrlQuery(release.downloadUrl)}"`)
     const zipPath = PluginManager.getTempDownloadPath()
     let extractedPath = null
     try {
@@ -669,7 +716,7 @@ class PluginRepositoryManager {
         repositoryUrl: repository.url,
         repositoryName: index.name,
         version: release.version,
-        downloadUrl: release.downloadUrl,
+        downloadUrl: redactUrlQuery(release.downloadUrl),
         sha256: release.sha256,
         installedAt: Date.now()
       }
