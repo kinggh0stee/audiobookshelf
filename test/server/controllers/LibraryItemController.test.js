@@ -6,6 +6,7 @@ const Database = require('../../../server/Database')
 const ApiRouter = require('../../../server/routers/ApiRouter')
 const LibraryItemController = require('../../../server/controllers/LibraryItemController')
 const ApiCacheManager = require('../../../server/managers/ApiCacheManager')
+const PluginManager = require('../../../server/managers/PluginManager')
 const Auth = require('../../../server/Auth')
 const Logger = require('../../../server/Logger')
 
