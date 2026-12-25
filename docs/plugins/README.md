@@ -43,7 +43,7 @@ example-plugin/
   "description": "What the plugin does",
   "repositoryUrl": "https://github.com/you/abs-example-plugin",
   "documentationUrl": "https://github.com/you/abs-example-plugin#readme",
-  "requiredServerVersion": ">=3.1.0",
+  "requiredServerVersion": ">=3.0.0",
   "config": {
     "description": "Shown above the settings form",
     "formFields": []
