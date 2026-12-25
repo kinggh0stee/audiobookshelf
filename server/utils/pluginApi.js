@@ -19,7 +19,7 @@ const isPlainObject = (value) => !!value && typeof value === 'object' && !Array.
  * @property {{ id: string, name: string, version: string, path: string, isDev: boolean }} plugin
  * @property {{ debug: Function, info: Function, warn: Function, error: Function }} log Writes to the server log, prefixed with the plugin name
  * @property {{ on: (name: string, handler: (payload: Object) => any) => (() => void), names: readonly string[] }} events
- * @property {{ get: (key: string) => any, set: (key: string, value: any) => Promise<void>, delete: (key: string) => Promise<void>, getAll: () => Object<string, any> }} storage
+ * @property {{ get: (key: string) => any, set: (key: string, value: any) => Promise<void>, update: (key: string, fn: (value: any) => any) => Promise<void>, delete: (key: string) => Promise<void>, getAll: () => Object<string, any> }} storage
  * @property {() => Object<string, any>} getConfig The saved config, including password fields
  * @property {{ get: (id: string) => Promise<Object|null> }} libraryItems
  * @property {{ get: (id: string) => Promise<Object|null> }} users
@@ -114,6 +114,19 @@ function createPluginApiV1(manager, entry, extra = {}) {
         }
         const jsonValue = toJsonValue(value)
         return writeStorage((storage) => ({ ...storage, [key]: jsonValue }))
+      },
+      update: async (key, fn) => {
+        checkKey(key)
+        if (typeof fn !== 'function') throw new Error('update needs a function that returns the new value')
+        return writeStorage((storage) => {
+          const value = fn(Object.prototype.hasOwnProperty.call(storage, key) ? structuredClone(storage[key]) : undefined)
+          if (value === undefined) {
+            delete storage[key]
+            return storage
+          }
+          if (typeof value?.then === 'function') throw new Error('The function for update cannot be async: get what it needs first')
+          return { ...storage, [key]: toJsonValue(value) }
+        })
       },
       delete: async (key) => {
         checkKey(key)

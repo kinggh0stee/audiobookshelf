@@ -313,24 +313,25 @@ If a hook or an event handler throws, the error is logged and the server keeps r
 
 Plugins with `"apiVersion": 1` in their manifest get this `context` in every hook. It only changes with a new API version, except `internals`.
 
-| Property                                     | Description                                                                                                                                                           |
-| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apiVersion`                                 | `1`                                                                                                                                                                   |
-| `plugin`                                     | `{ id, name, version, path, isDev }`                                                                                                                                  |
-| `log.debug()`, `info()`, `warn()`, `error()` | Write to the server log, prefixed with the plugin name                                                                                                                |
-| `events.on(name, handler)`                   | Run `handler(payload)` after a [server event](#server-events). Returns a function that removes the handler. Can only be called while the plugin starts or runs.       |
-| `events.names`                               | The names of all server events                                                                                                                                        |
-| `storage.get(key)`                           | A copy of the stored value, or `undefined`                                                                                                                            |
-| `storage.set(key, value)`                    | Store a JSON value (string, number, boolean, null, array or object). Returns a promise. `undefined` deletes the key.                                                  |
-| `storage.delete(key)`, `storage.getAll()`    | Delete a key; get a copy of all stored values                                                                                                                         |
-| `getConfig()`                                | A copy of the saved settings, passwords included                                                                                                                      |
-| `libraryItems.get(id)`                       | The library item as the API returns it, or `null`                                                                                                                     |
-| `users.get(id)`                              | `{ id, username, type, isActive }`, or `null`                                                                                                                         |
-| `user`                                       | `onAction` only: `{ id, username, type }` of the user who ran the action                                                                                              |
-| `libraryItem`                                | `onAction` only, for `item.*` targets: the library item, as from `libraryItems.get`                                                                                   |
-| `internals`                                  | `{ Logger, Database, SocketAuthority, TaskManager, ShareManager, RssFeedManager, PodcastManager }`. Server internals: **not** stable, they can change in any release. |
+| Property                                     | Description                                                                                                                                                                |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apiVersion`                                 | `1`                                                                                                                                                                        |
+| `plugin`                                     | `{ id, name, version, path, isDev }`                                                                                                                                       |
+| `log.debug()`, `info()`, `warn()`, `error()` | Write to the server log, prefixed with the plugin name                                                                                                                     |
+| `events.on(name, handler)`                   | Run `handler(payload)` after a [server event](#server-events). Returns a function that removes the handler. Can only be called while the plugin starts or runs.            |
+| `events.names`                               | The names of all server events                                                                                                                                             |
+| `storage.get(key)`                           | A copy of the stored value, or `undefined`                                                                                                                                 |
+| `storage.set(key, value)`                    | Store a JSON value (string, number, boolean, null, array or object). Returns a promise. `undefined` deletes the key.                                                       |
+| `storage.update(key, fn)`                    | Store what `fn(value)` returns, where `value` is the stored value, with no other write in between. `fn` cannot be async. Use it when the new value depends on the old one. |
+| `storage.delete(key)`, `storage.getAll()`    | Delete a key; get a copy of all stored values                                                                                                                              |
+| `getConfig()`                                | A copy of the saved settings, passwords included                                                                                                                           |
+| `libraryItems.get(id)`                       | The library item as the API returns it, or `null`                                                                                                                          |
+| `users.get(id)`                              | `{ id, username, type, isActive }`, or `null`                                                                                                                              |
+| `user`                                       | `onAction` only: `{ id, username, type }` of the user who ran the action                                                                                                   |
+| `libraryItem`                                | `onAction` only, for `item.*` targets: the library item, as from `libraryItems.get`                                                                                        |
+| `internals`                                  | `{ Logger, Database, SocketAuthority, TaskManager, ShareManager, RssFeedManager, PodcastManager }`. Server internals: **not** stable, they can change in any release.      |
 
-Storage is kept in the database with the plugin's settings, and survives updates and reinstalls. Keys are strings of 1 to 200 characters, and all stored values together can be at most 1,048,576 characters of JSON. Writes are saved one after another, in the order they were made.
+Storage is kept in the database with the plugin's settings, and survives updates and reinstalls. Keys are strings of 1 to 200 characters, and all stored values together can be at most 1,048,576 characters of JSON. Writes are saved one after another, in the order they were made. Until a write is saved, `get` returns the old value, and hooks and event handlers run at the same time. So `set('list', [...get('list'), item])` can lose items when two handlers do it at once: use `update('list', (list = []) => [...list, item])`.
 
 #### Server events
 

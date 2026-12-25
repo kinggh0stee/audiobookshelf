@@ -81,7 +81,6 @@ module.exports.shutdown = async (context) => {
  */
 module.exports.onAction = async (context, actionName, target, data) => {
   const { user, libraryItem } = context
-  const reports = context.storage.get('reports') || []
 
   if (actionName === 'reportItem') {
     const report = {
@@ -95,14 +94,16 @@ module.exports.onAction = async (context, actionName, target, data) => {
     }
     context.log.info(`"${user.username}" reported "${report.issue}" for "${report.title}": ${report.details || '(no details)'}`)
 
-    // Plugin storage is kept in the database with the plugin's settings
-    await context.storage.set('reports', [...reports, report].slice(-MAX_REPORTS))
+    // Plugin storage is kept in the database with the plugin's settings.
+    // "update" and not "set", so two reports at the same time are both kept
+    await context.storage.update('reports', (reports = []) => [...reports, report].slice(-MAX_REPORTS))
 
     await sendWebhook(context, { event: 'report', ...report })
     return { message: 'Thanks, your report was sent' }
   }
 
   if (actionName === 'showReportCount') {
+    const reports = context.storage.get('reports') || []
     const itemReports = reports.filter((r) => r.libraryItemId === libraryItem.id)
     if (!itemReports.length) return { message: 'No issues have been reported for this item' }
     const latest = itemReports[itemReports.length - 1]
