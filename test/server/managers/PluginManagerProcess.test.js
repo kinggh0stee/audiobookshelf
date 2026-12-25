@@ -536,7 +536,7 @@ describe('PluginManager with plugins in their own process', function () {
       const result = await run('echo', 'value')
       expect(result).to.deep.equal({
         arg: 'value',
-        user: { id: reader.id, username: 'reader', type: 'user' },
+        user: { id: reader.id, username: 'reader', type: 'user', permissions: { update: false, delete: false, download: true, upload: false } },
         userConfig: {},
         libraryItem: null,
         hasSignal: true
@@ -890,7 +890,7 @@ describe('PluginManager with plugins in their own process', function () {
       expect(result).to.deep.equal({ success: false, message: null, errors: ['"Title" must be at most 20 characters'] })
       result = await PluginManager.runPageAction(plugin, page('reports'), admin, { action: 'add', values: { title: 'Third', extra: 'dropped' } })
       expect(result).to.deep.equal({ success: true, message: 'add done' })
-      expect(storage().lastPageAction).to.deep.equal({ pageName: 'reports', action: 'add', data: { title: 'Third' }, user: { id: admin.id, username: 'admin', type: 'admin' } })
+      expect(storage().lastPageAction).to.deep.equal({ pageName: 'reports', action: 'add', data: { title: 'Third' }, user: { id: admin.id, username: 'admin', type: 'admin', permissions: { update: true, delete: false, download: true, upload: true } } })
 
       // Row action: only for a row on the page
       expect(await PluginManager.runPageAction(plugin, page('reports'), admin, { action: 'dismiss', rowId: 'r9' })).to.deep.equal({ status: 404, error: 'This action is not on the page. Load the page again.' })

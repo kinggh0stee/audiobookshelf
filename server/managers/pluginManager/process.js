@@ -380,7 +380,7 @@ class PluginManagerProcess {
         return api.users.listWithConfig()
       case 'libraryItems.get':
         requirePermission('libraryItems')
-        return api.libraryItems.get(args.id)
+        return api.libraryItems.get(args.id, Object.prototype.hasOwnProperty.call(args, 'userId') ? { userId: args.userId } : undefined)
       default:
         throw new Error(`Unknown plugin API call "${method}"`)
     }
