@@ -6,7 +6,7 @@ const Path = require('path')
 const fs = require('fs/promises')
 const http = require('http')
 const express = require('express')
-const { symlinkFile } = require('./symlinkTestUtils')
+const { symlinkFile, symlinkFolder } = require('./symlinkTestUtils')
 
 const Database = require('../../server/Database')
 const Logger = require('../../server/Logger')
@@ -124,6 +124,17 @@ describe('Plugin HTML pages', () => {
     it('should not find files through symlinks', async function () {
       if (!hasLink) this.skip()
       expect(await resolveUiFile(pluginPath, 'link.html')).to.be.null
+    })
+
+    it('should not find files when the "ui" folder is a symlink out of the plugin folder, unlike when the plugin folder is one', async () => {
+      const linkedPlugin = Path.join(tempDir, 'linked')
+      await symlinkFolder(pluginPath, linkedPlugin)
+      expect(await resolveUiFile(linkedPlugin, 'chart.html')).to.not.be.null
+
+      const outside = Path.join(tempDir, 'outside')
+      await fs.rename(Path.join(pluginPath, 'ui'), outside)
+      await symlinkFolder(outside, Path.join(pluginPath, 'ui'))
+      expect(await resolveUiFile(pluginPath, 'chart.html')).to.be.null
     })
 
     it('should find the files the server adds to frames, and nothing else under "_abs/"', async () => {

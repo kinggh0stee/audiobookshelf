@@ -176,7 +176,7 @@ function getUiFolder(pluginPath) {
 
 /**
  * Find a file in a plugin's "ui" folder. Paths with ".." or hidden segments, files outside the folder
- * (also through symlinks), folders and files of types frames cannot load are not found.
+ * (also through symlinks, or when "ui" is a symlink out of the plugin folder), folders and files of types frames cannot load are not found.
  *
  * @param {string} pluginPath
  * @param {*} filePath relative to the "ui" folder
@@ -188,8 +188,9 @@ async function resolveUiFile(pluginPath, filePath) {
   if (!contentType) return null
   const uiFolder = getUiFolder(pluginPath)
   try {
-    const [uiRealPath, fileRealPath] = await Promise.all([fs.realpath(uiFolder), fs.realpath(Path.join(uiFolder, filePath))])
-    if (!fileRealPath.startsWith(uiRealPath + Path.sep)) return null
+    const [pluginRealPath, uiRealPath, fileRealPath] = await Promise.all([fs.realpath(pluginPath), fs.realpath(uiFolder), fs.realpath(Path.join(uiFolder, filePath))])
+    // The "ui" folder can be a symlink too
+    if (!uiRealPath.startsWith(pluginRealPath + Path.sep) || !fileRealPath.startsWith(uiRealPath + Path.sep)) return null
     const stat = await fs.stat(fileRealPath)
     if (!stat.isFile()) return null
     return { path: fileRealPath, contentType }
