@@ -362,8 +362,8 @@ class PluginController {
   async runJob(req, res) {
     try {
       const finished = PluginManager.startJob(req.plugin, req.params.jobName, { trigger: 'manual', user: req.user })
-      // Failures are logged and saved as the job's last run
-      finished.catch(() => {})
+      // Failures of the job itself are logged and saved as its last run
+      finished.catch((error) => Logger.error(`[PluginController] Job "${req.params.jobName}" of plugin "${req.plugin.manifest.name}" failed`, error))
       const job = req.plugin.manifest.jobs.find((j) => j.name === req.params.jobName)
       res.status(202).json({ job: PluginManager.getJobJSON(req.plugin, job) })
     } catch (error) {

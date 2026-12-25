@@ -533,6 +533,26 @@ describe('pluginManifest', () => {
       for (const routes of invalidRoutes) {
         expect(validateV1({ routes }).manifest, JSON.stringify(routes).slice(0, 80)).to.be.null
       }
+      // A route that an earlier one hides would be called with the access of the earlier one
+      expect(
+        validateV1({
+          routes: [
+            { method: 'GET', path: '/items/:id', access: 'user' },
+            { method: 'GET', path: '/items/export', access: 'root' }
+          ]
+        }).errors
+      ).to.deep.equal(['"routes[1]" is never used, because "/items/:id" before it matches the same requests. Put "/items/export" first.'])
+      // Neither hides the other: "/a/b" matches the first, "/c/b" the second
+      expect(
+        validateV1({
+          routes: [
+            { method: 'GET', path: '/a/:id' },
+            { method: 'GET', path: '/:id/b' },
+            { method: 'GET', path: '/:id' },
+            { method: 'GET', path: '/' }
+          ]
+        }).errors
+      ).to.deep.equal([])
       // The same path with another method is a different route
       expect(
         validateV1({

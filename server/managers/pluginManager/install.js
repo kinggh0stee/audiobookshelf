@@ -1,10 +1,11 @@
 const Path = require('path')
+const semver = require('semver')
 const fs = require('../../libs/fsExtra')
 const Logger = require('../../Logger')
 const Database = require('../../Database')
 const { getUnapprovedPermissions, mergePermissions, describePermissions } = require('../../utils/pluginManifest')
 const { hashPluginFolderWithContent } = require('../../utils/pluginFiles')
-const { verifyPluginSignature, getSignatureRefusal } = require('../../utils/pluginSignature')
+const { verifyPluginSignature, getSignatureRefusal, getKeyId } = require('../../utils/pluginSignature')
 const PluginSigningManager = require('../PluginSigningManager')
 const { PluginError } = require('../../utils/pluginError')
 const { PluginDevWatcher } = require('../../utils/pluginDevWatcher')
@@ -13,6 +14,27 @@ const { describeSource, INSTALL_TEMP_PREFIX, BACKUP_TEMP_PREFIX, DOWNLOAD_TEMP_P
 /**
  * @typedef {import('../PluginManager').PluginEntry} PluginEntry
  */
+
+/**
+ * @param {import('../../models/Plugin').PluginSource} previous
+ * @param {{ type: string, url?: string, repositoryId?: string, repositoryUrl?: string }} next
+ * @returns {boolean} both come from the same repository, or from links to the same place. Nobody can tell for files.
+ */
+function isSamePlace(previous, next) {
+  if (previous.type !== next.type) return false
+  if (next.type === 'repository') return previous.repositoryId === next.repositoryId || previous.repositoryUrl === next.repositoryUrl
+  if (next.type !== 'url') return true
+  // On sites like GitHub, the first two folders of the path are the project
+  const getPlace = (url) => {
+    const { origin, pathname } = new URL(url)
+    return [origin, ...pathname.split('/').slice(1, -1).slice(0, 2)].join('/').toLowerCase()
+  }
+  try {
+    return getPlace(previous.url) === getPlace(next.url)
+  } catch {
+    return false
+  }
+}
 
 /** Installing plugins, checking signatures and reloading development plugins. The methods are added to PluginManager. */
 class PluginManagerInstall {
@@ -106,6 +128,40 @@ class PluginManagerInstall {
     return getSignatureRefusal(signature || { status: 'unsigned', publicKey: null, keyId: null, error: null }, { pinnedKey, expectedKey, requireSignatures, trustedKeys: trustedKeys.map((key) => key.publicKey) })
   }
 
+  /**
+   * What the root user should know before a plugin replaces the installed one with the same id. The id is only
+   * what the author wrote in the manifest, and the new files get the installed plugin's settings and data.
+   *
+   * @param {PluginEntry|null} existing
+   * @param {import('../../models/Plugin')|null} record
+   * @param {Object} replacement
+   * @param {import('../../utils/pluginManifest').PluginManifest} replacement.manifest
+   * @param {{ type: string, url?: string, repositoryId?: string, repositoryUrl?: string }|null} replacement.source
+   * @param {import('../../utils/pluginSignature').PluginSignature} replacement.signature
+   * @returns {Promise<string[]>}
+   */
+  async getReplaceWarnings(existing, record, { manifest, source, signature }) {
+    const warnings = []
+    const pinnedKey = record?.signingKey || null
+    const hasSameKey = signature.status === 'valid' && signature.publicKey === pinnedKey
+    if (existing?.manifest) {
+      const { name, version } = existing.manifest
+      const previousSource = existing.instance?.source || null
+      if (!hasSameKey && previousSource && source && !isSamePlace(previousSource, source)) {
+        warnings.push(`The installed "${name}" came${describeSource(previousSource)}, and this version comes from somewhere else. It gets the settings of the installed plugin, including saved passwords, and its stored data. Check that it is made by someone you trust.`)
+      }
+      if (semver.lt(manifest.version, version)) {
+        warnings.push(`Version ${manifest.version} is older than the installed version ${version}. An older version can have bugs that were fixed since.`)
+      }
+    }
+    if (pinnedKey && signature.status === 'valid' && !hasSameKey) {
+      const { trustedKeys } = await PluginSigningManager.getSettings()
+      const trustedKey = trustedKeys.find((key) => key.publicKey === signature.publicKey)
+      warnings.push(`The installed plugin was signed with key ${getKeyId(pinnedKey)}, and this version with key ${signature.keyId}${trustedKey ? `, your trusted key "${trustedKey.name}"` : ''}. Any trusted key can replace the key of any plugin, so check that this author now makes the plugin.`)
+    }
+    return warnings
+  }
+
   /** @returns {Promise<string>} path of a new empty temporary folder in the plugins folder */
   async createTempFolder() {
     const tempPath = Path.join(this.pluginsPath, `${INSTALL_TEMP_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`)
@@ -164,6 +220,7 @@ class PluginManagerInstall {
       }
       await this.checkSignature(signature, { pinnedKey: previousRecord?.signingKey || null, expectedKey })
       const signingKey = signature.status === 'valid' ? signature.publicKey : null
+      const warnings = await this.getReplaceWarnings(existing, previousRecord, { manifest, source, signature })
 
       let targetPath = Path.join(this.pluginsPath, manifest.id)
       if (existing) {
@@ -182,30 +239,53 @@ class PluginManagerInstall {
 
       const previousValues = previousRecord ? { isEnabled: previousRecord.isEnabled, approvedHash: previousRecord.approvedHash, source: previousRecord.source, name: previousRecord.name, version: previousRecord.version, signingKey: previousRecord.signingKey } : null
       const wasRunning = existing?.status === 'running'
+      // An update does not turn on a plugin that the root user approved and then disabled
+      const isEnabled = !(existing && previousRecord?.approvedHash && !previousRecord.isEnabled)
+
+      /** Read the installed version again and start it if it was running */
+      const bringBackExisting = async () => {
+        const restored = await this.discover({ basePath: Path.dirname(existing.path), dirname: Path.basename(existing.path), isDev: false })
+        this.plugins.push(restored)
+        if (wasRunning && this.canStart(restored)) await this.start(restored)
+        this.notifyPluginsChanged()
+      }
 
       let backupPath = null
       if (existing) {
         await this.stop(existing)
         this.plugins = this.plugins.filter((p) => p !== existing)
-        backupPath = Path.join(this.pluginsPath, `${BACKUP_TEMP_PREFIX}${existing.dirname}-${Date.now()}`)
-        await fs.move(existing.path, backupPath)
+        const newBackupPath = Path.join(this.pluginsPath, `${BACKUP_TEMP_PREFIX}${existing.dirname}-${Date.now()}`)
+        try {
+          await fs.move(existing.path, newBackupPath)
+          backupPath = newBackupPath
+        } catch (error) {
+          // For example a file that is open on Windows, or a folder the server cannot write
+          this.logPlugin(manifest, 'error', `Failed to move the installed version of plugin "${manifest.name}" out of the way`, error)
+          await bringBackExisting()
+          throw new PluginError(500, `The installed version could not be replaced, so it was kept: ${error.message}`)
+        }
       }
 
+      // Each step is tried even if one before it fails, so the installed version comes back if that is possible at all
       const restorePrevious = async () => {
-        await fs.remove(targetPath)
-        if (backupPath) await fs.move(backupPath, targetPath)
-        const record = await Database.pluginModel.findByPk(manifest.id)
-        if (record && previousValues) {
-          record.set(previousValues)
-          await record.save()
-        } else if (record) {
-          await record.destroy()
+        try {
+          await fs.remove(targetPath)
+          if (backupPath) await fs.move(backupPath, targetPath)
+        } catch (error) {
+          this.logPlugin(manifest, 'error', `Failed to put the installed version of plugin "${manifest.name}" back.${backupPath ? ` Its files are in "${backupPath}": move them to "${targetPath}" and reload the plugins.` : ''}`, error)
         }
-        if (existing) {
-          const restored = await this.discover({ basePath: Path.dirname(targetPath), dirname: Path.basename(targetPath), isDev: false })
-          this.plugins.push(restored)
-          if (wasRunning && this.canStart(restored)) await this.start(restored)
+        try {
+          const record = await Database.pluginModel.findByPk(manifest.id)
+          if (record && previousValues) {
+            record.set(previousValues)
+            await record.save()
+          } else if (record) {
+            await record.destroy()
+          }
+        } catch (error) {
+          this.logPlugin(manifest, 'error', `Failed to put the database record of plugin "${manifest.name}" back`, error)
         }
+        if (existing) await bringBackExisting()
       }
 
       try {
@@ -217,7 +297,7 @@ class PluginManagerInstall {
       }
 
       const plugin = await this.discover({ basePath: Path.dirname(targetPath), dirname: Path.basename(targetPath), isDev: false })
-      if (plugin.status !== 'failed' && plugin.contentHash !== checkedHashes.contentHash) {
+      if (plugin.status !== 'failed' && plugin.hash !== checkedHashes.hash) {
         // The files are not the ones whose signature was checked
         await restorePrevious()
         throw new PluginError(409, 'The plugin files changed while the plugin was installed. Try again.')
@@ -225,20 +305,19 @@ class PluginManagerInstall {
       const unapprovedPermissions = plugin.status !== 'failed' ? getUnapprovedPermissions(plugin.manifest.permissions, acceptedPermissions) : null
       if (unapprovedPermissions) {
         // Installed, but not approved: the root user approves its permissions on the Plugins page
-        await this.saveRecord(plugin, { isEnabled: true, source, signingKey })
+        await this.saveRecord(plugin, { isEnabled, source, signingKey })
         plugin.status = this.getStoppedStatus(plugin)
         this.logPlugin(manifest, 'info', `Plugin "${manifest.name}" v${manifest.version} needs permissions that were not approved: ${describePermissions(unapprovedPermissions)}`)
       } else if (plugin.status !== 'failed') {
-        await this.saveRecord(plugin, { isEnabled: true, approvedHash: plugin.hash, source, signingKey })
+        await this.saveRecord(plugin, { isEnabled, approvedHash: plugin.hash, source, signingKey })
         plugin.status = 'disabled'
-        await this.start(plugin)
+        if (isEnabled) await this.start(plugin)
       }
 
-      if (plugin.status !== 'running' && existing && !unapprovedPermissions) {
+      if (plugin.status === 'failed' && existing) {
         const error = plugin.error
         await this.cleanUp(plugin)
         await restorePrevious()
-        this.notifyPluginsChanged()
         throw new PluginError(400, `Version ${manifest.version} of "${manifest.name}" failed to start, so the installed version was put back. ${error}`)
       }
 
@@ -247,11 +326,14 @@ class PluginManagerInstall {
         await fs.remove(backupPath).catch((error) => Logger.error(`[PluginManager] Failed to remove "${backupPath}"`, error))
       }
       this.logPlugin(manifest, 'info', `${existing ? 'Updated' : 'Installed'} plugin "${manifest.name}" v${manifest.version}${describeSource(source)}`)
+      for (const warning of warnings) this.logPlugin(manifest, 'warn', warning)
       this.notifyPluginsChanged()
 
       let message = null
       if (unapprovedPermissions) {
         message = `"${manifest.name}" v${manifest.version} was installed, but it needs permissions that were not approved: ${describePermissions(unapprovedPermissions)}. Check them and approve the plugin to start it.`
+      } else if (!isEnabled) {
+        message = `"${manifest.name}" was updated to v${manifest.version}. It is still disabled: enable it to start it.`
       } else if (plugin.status !== 'running') {
         message = `The plugin was installed but failed to start: ${plugin.error}`
       }

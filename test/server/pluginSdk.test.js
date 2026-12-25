@@ -7,11 +7,13 @@ const fs = require('fs/promises')
 const { execFile } = require('child_process')
 const ts = require('typescript')
 const Ajv = require('ajv')
+const semver = require('semver')
 
 const Database = require('../../server/Database')
 const Logger = require('../../server/Logger')
 const ServerEvents = require('../../server/ServerEvents')
 const PluginManager = require('../../server/managers/PluginManager')
+const { version: serverVersion } = require('../../package.json')
 const { EXTENSION_TARGETS, FORM_FIELD_TYPES, ACCOUNT_TYPES, ROUTE_METHODS, ROUTE_ACCESS, PAGE_ACCESS, SUPPORTED_API_VERSIONS, validatePluginManifest } = require('../../server/utils/pluginManifest')
 const { PAGE_BLOCK_TYPES, PAGE_TEXT_STYLES, PAGE_BUTTON_STYLES } = require('../../server/utils/pluginResults')
 
@@ -164,6 +166,24 @@ export const buttonStyles: Record<NonNullable<Abs.PageAction['style']>, true> = 
         expect(schemaErrors(manifest), folder.name).to.deep.equal([])
         expect(validatePluginManifest(manifest).errors, folder.name).to.deep.equal([])
       }
+    })
+
+    it('should give the example plugins and the docs a server version that has plugins and includes this server', async () => {
+      const files = ['README.md', 'repository.example.json']
+      for (const entry of await fs.readdir(DOCS_PATH, { withFileTypes: true })) {
+        if (entry.isDirectory() && !['sdk', 'app-client'].includes(entry.name)) files.push(Path.join(entry.name, 'manifest.json'))
+      }
+      let found = 0
+      for (const file of files) {
+        const text = await fs.readFile(Path.join(DOCS_PATH, file), 'utf8')
+        for (const [, range] of text.matchAll(/"requiredServerVersion": "([^"]+)"/g)) {
+          found++
+          expect(semver.satisfies(serverVersion, range), `${file}: "${range}" with server ${serverVersion}`).to.be.true
+          // Servers before v3 have no plugins
+          expect(semver.satisfies('2.99.0', range), `${file}: "${range}" with server 2.99.0`).to.be.false
+        }
+      }
+      expect(found).to.be.at.least(6)
     })
 
     it('should accept what the server accepts', () => {
@@ -410,6 +430,31 @@ module.exports.onUserConfigSave = async (context, values) => ({ message: (contex
       expect(tester.handlerCount('mediaProgress.finished')).to.equal(0)
     })
 
+    it('should tell the plugin what users can see and do', async () => {
+      await fs.writeFile(
+        Path.join(pluginDir, 'index.js'),
+        INDEX_JS.replace(
+          /module\.exports\.onAction = [^]*?\n}\n/,
+          () => `module.exports.onAction = async (context) => {
+  const get = async (options) => !!(await context.libraryItems.get('li1', options))
+  return { permissions: context.user.permissions, all: await get(), user: await get({ userId: context.user.id }), missing: await get({ userId: undefined }) }
+}
+`
+        )
+      )
+      const tester = createPluginTester(pluginDir, {
+        libraryItems: [{ id: 'li1' }],
+        users: [
+          { id: 'u1', username: 'alice', type: 'admin', permissions: { update: false } },
+          { id: 'u2', username: 'bob', type: 'user', hiddenLibraryItemIds: ['li1'] }
+        ]
+      })
+      await tester.start()
+      expect(await tester.run('onAction', { user: 'u1' })).to.deep.equal({ permissions: { update: false, delete: false, download: true, upload: true }, all: true, user: true, missing: false })
+      expect(await tester.run('onAction', { user: 'u2' })).to.deep.equal({ permissions: { update: false, delete: false, download: true, upload: false }, all: true, user: false, missing: false })
+      await tester.stop()
+    })
+
     it('should check permissions and values like the server', async () => {
       const tester = createPluginTester(pluginDir, { users: [{ id: 'u1', username: 'alice', type: 'user' }] })
       await tester.start()
@@ -496,6 +541,10 @@ module.exports.onUserConfigSave = async (context, values) => ({ message: (contex
       expect(tester.getUserStorage('u9')).to.deep.equal({ a: { b: 1 } })
       expect(await (await context.users.storage('u9')).get('a')).to.deep.equal({ b: 1 })
       expect(await context.users.getConfig('u9')).to.deep.equal({ nickname: '' })
+      await context.storage.set('__proto__', { a: 1 })
+      expect(context.storage.getAll()).to.have.own.property('__proto__')
+      await context.storage.delete('__proto__')
+      expect(context.storage.getAll()).to.deep.equal({})
       expect(await context.users.getConfig('nobody')).to.equal(null)
       await expectRejection(context.users.storage('nobody'), 'User "nobody" not found')
       expect(context.plugin).to.include({ id: MANIFEST.id, name: 'Kit Test', version: '1.2.3', isDev: true, path: pluginDir })
@@ -503,6 +552,36 @@ module.exports.onUserConfigSave = async (context, values) => ({ message: (contex
       expect((await fs.stat(dataPath)).isDirectory()).to.equal(true)
       await tester.stop()
       expect(await fs.stat(dataPath).catch(() => null)).to.equal(null)
+    })
+
+    it('should show the lost writes that the server would have, and not lose any with update', async () => {
+      const tester = createPluginTester(pluginDir)
+      await tester.start()
+      const context = tester.createContext({ user: { id: 'u9', username: 'zed', type: 'guest' } })
+      for (const storage of [context.storage, context.userStorage, await context.users.storage('u9')]) {
+        const add = (item) => storage.set('list', [...(storage.get('list') || []), item])
+        const adding = Promise.all([add(1), add(2), add(3)])
+        expect(storage.get('list')).to.equal(undefined)
+        await adding
+        expect(storage.get('list')).to.deep.equal([3])
+
+        await Promise.all([4, 5, 6].map((item) => storage.update('list', (list = []) => [...list, item])))
+        expect(storage.get('list')).to.deep.equal([3, 4, 5, 6])
+        await expectRejection(
+          storage.update('list', async () => []),
+          'cannot be async'
+        )
+        await storage.update('list', () => undefined)
+        expect(storage.get('list')).to.equal(undefined)
+      }
+
+      // Each storage of a user is as it was when it was opened, until it writes
+      const other = await context.users.storage('u9')
+      await context.userStorage.set('a', 1)
+      expect(other.get('a')).to.equal(undefined)
+      await other.update('a', (a = 0) => a + 1)
+      expect(other.get('a')).to.equal(2)
+      await tester.stop()
     })
 
     /**
@@ -584,6 +663,17 @@ module.exports.onUserConfigSave = async (context, values) => ({ message: (contex
       const again = await runNode(Path.join(DOCS_PATH, 'create-plugin.js'), [pluginPath], { cwd: dir })
       expect(again.code).to.equal(1)
       expect(again.stderr).to.include('already exists and is not an empty folder')
+    })
+
+    it('should create a plugin whose tests pass with any name', async function () {
+      this.timeout(120000)
+      for (const [i, name] of ["Reader's Plugin", 'Back\\slash', 'Cash $& Carry', "Dollar $' Quote", 'Say "Hi" `Now`'].entries()) {
+        const { path, manifest } = createPlugin(Path.join(dir, `plugin-${i}`), { name })
+        expect(manifest.name).to.equal(name)
+        const tests = await runNode('--test-reporter=tap', ['--test'], { cwd: path })
+        expect(tests.code, `${name}: ${tests.stdout}${tests.stderr}`).to.equal(0)
+        expect(tests.stdout).to.match(/# pass 2/)
+      }
     })
 
     it('should create a plugin that runs on the server', async function () {

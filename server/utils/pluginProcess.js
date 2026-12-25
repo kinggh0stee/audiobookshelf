@@ -1,12 +1,86 @@
 const Path = require('path')
 const { fork } = require('child_process')
 const { EventEmitter } = require('events')
-const readline = require('readline')
+const { readLines, LogLimiter } = require('./pluginOutput')
 
 /** The script that runs a plugin in its own process */
 const HOST_PATH = Path.join(__dirname, 'pluginHost.js')
-const MAX_LOG_MESSAGE_LENGTH = 10000
 const LOG_LEVELS = ['debug', 'info', 'warn', 'error']
+
+// Messages between the server and the plugin process travel over a dedicated pipe with our own
+// length-prefixed framing (4-byte big-endian length, then UTF-8 JSON), instead of Node's built-in
+// IPC channel. A plugin can write raw bytes to any of its own file descriptors, and Node's IPC
+// parser calls JSON.parse with no try/catch inside the channel read, so one malformed line there
+// crashes the whole server. Our reader parses in a try/catch and treats any framing fault as a
+// reason to kill just that one plugin process.
+const MESSAGE_HEADER_BYTES = 4
+const MAX_MESSAGE_BYTES = 8 * 1024 * 1024
+/** The server stops reading messages from a plugin while this many of its API calls are running */
+const MAX_RUNNING_API_CALLS = 50
+/** The process is killed when this much waits for it to read, because the server keeps it in memory */
+const MAX_UNREAD_BYTES = 128 * 1024 * 1024
+
+/**
+ * @param {Object} message
+ * @returns {Buffer}
+ */
+function frameMessage(message) {
+  const body = Buffer.from(JSON.stringify(message), 'utf8')
+  const header = Buffer.allocUnsafe(MESSAGE_HEADER_BYTES)
+  header.writeUInt32BE(body.length, 0)
+  return Buffer.concat([header, body])
+}
+
+/**
+ * A reader for length-prefixed JSON messages. Feed it chunks; it calls onMessage for each whole
+ * message and onError once on any framing fault (oversized or non-JSON), after which it stops.
+ *
+ * @param {(message: *) => void} onMessage
+ * @param {(error: Error) => void} onError
+ * @returns {(chunk: Buffer) => void}
+ */
+function createMessageReader(onMessage, onError) {
+  const header = Buffer.alloc(MESSAGE_HEADER_BYTES)
+  /** @type {Buffer|null} the message being read, null while its header is read */
+  let body = null
+  /** Bytes of the header or the message that are filled in */
+  let filled = 0
+  let broken = false
+
+  const fail = (error) => {
+    broken = true
+    body = null
+    onError(error)
+  }
+
+  return (chunk) => {
+    let position = 0
+    while (!broken && position < chunk.length) {
+      const target = body || header
+      const copied = chunk.copy(target, filled, position)
+      position += copied
+      filled += copied
+      if (filled < target.length) return
+      filled = 0
+
+      if (!body) {
+        const bodyLength = header.readUInt32BE(0)
+        if (bodyLength < 1 || bodyLength > MAX_MESSAGE_BYTES) return fail(new Error(`message of ${bodyLength} bytes, the limit is ${MAX_MESSAGE_BYTES} bytes`))
+        body = Buffer.allocUnsafe(bodyLength)
+        continue
+      }
+
+      let message
+      try {
+        message = JSON.parse(body.toString('utf8'))
+      } catch (error) {
+        return fail(error)
+      }
+      body = null
+      onMessage(message)
+    }
+  }
+}
 
 const isPlainObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -35,6 +109,7 @@ class PluginHookError extends Error {
  * @property {(method: string, args: Object) => Promise<*>} onApiCall the plugin API asks the server for something. Throw to send an error back.
  * @property {(name: string) => void} onSubscribe the plugin subscribed to a server event
  * @property {(name: string) => void} onUnsubscribe
+ * @property {{ windowMs?: number, maxLines?: number, maxCharacters?: number }} [logLimits] see LogLimiter
  * @property {number} pingIntervalMs
  * @property {number} unresponsiveTimeoutMs the process is killed when it has not answered a ping for this long
  */
@@ -62,6 +137,9 @@ class PluginProcess extends EventEmitter {
     this.lastPongAt = 0
     /** Why the process was killed, for the exit message */
     this.killReason = null
+    this.runningApiCalls = 0
+    /** Everything the plugin can make the server log goes through this */
+    this.pluginLog = new LogLimiter(options.log, options.logLimits)
   }
 
   /** @returns {number|null} */
@@ -90,8 +168,20 @@ class PluginProcess extends EventEmitter {
 
     try {
       const ready = waitFor('ready')
-      this.child = fork(HOST_PATH, [], { execArgv, env, cwd, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'json' })
-      this.child.on('message', (message) => this.handleMessage(message))
+      // fork needs the ipc slot (fd 3), but the plugin host closes that channel at startup so raw
+      // bytes written to it cannot crash the server. fd 4 is a dedicated pipe for our framed messages
+      // (see frameMessage); stdout/stderr stay for the plugin's logs.
+      this.child = fork(HOST_PATH, [], { execArgv, env, cwd, stdio: ['ignore', 'pipe', 'pipe', 'ipc', 'pipe'] })
+      this.channel = this.child.stdio[4]
+      const readMessages = createMessageReader(
+        (message) => this.handleMessage(message),
+        (error) => {
+          this.options.log('error', `Plugin process sent a malformed message: ${error.message}`, 'server')
+          this.kill('it sent a malformed message')
+        }
+      )
+      this.channel.on('data', readMessages)
+      this.channel.on('error', (error) => this.options.log('error', `Plugin message channel error: ${error.message}`, 'server'))
       this.child.on('error', (error) => this.options.log('error', `Plugin process error: ${error.message}`, 'server'))
       this.child.on('exit', (code, signal) => this.handleExit(code, signal))
       this.forwardOutput(this.child.stdout, 'info')
@@ -124,10 +214,7 @@ class PluginProcess extends EventEmitter {
    * @param {'info'|'warn'} level
    */
   forwardOutput(stream, level) {
-    const lines = readline.createInterface({ input: stream, crlfDelay: Infinity })
-    lines.on('line', (line) => {
-      if (line.trim()) this.options.log(level, line.slice(0, MAX_LOG_MESSAGE_LENGTH))
-    })
+    readLines(stream, (line) => this.pluginLog.write(level, line))
   }
 
   /**
@@ -136,6 +223,8 @@ class PluginProcess extends EventEmitter {
    */
   checkHeartbeat() {
     if (this.exited) return
+    // Its answers wait behind API calls that the server has not finished
+    if (this.channel.isPaused()) this.lastPongAt = Date.now()
     const silentMs = Date.now() - this.lastPongAt
     if (silentMs > this.options.unresponsiveTimeoutMs) {
       this.kill(`it did not respond for ${Math.round(silentMs / 1000)} seconds`)
@@ -149,9 +238,13 @@ class PluginProcess extends EventEmitter {
    * @returns {boolean} false if the process is not running
    */
   send(message) {
-    if (!this.child || this.exited || !this.child.connected) return false
+    if (!this.child || this.exited || !this.channel || this.channel.destroyed || !this.channel.writable) return false
     try {
-      this.child.send(message)
+      this.channel.write(frameMessage(message))
+      if (this.channel.writableLength > MAX_UNREAD_BYTES) {
+        this.kill('it did not read the messages from the server')
+        return false
+      }
       return true
     } catch (error) {
       this.options.log('error', `Failed to send "${message.type}" to the plugin process: ${error.message}`, 'server')
@@ -195,12 +288,19 @@ class PluginProcess extends EventEmitter {
       case 'api': {
         if (!Number.isSafeInteger(message.id) || typeof message.method !== 'string') return
         const args = isPlainObject(message.args) ? message.args : {}
+        // A plugin that calls the API faster than the server can answer has to wait
+        this.runningApiCalls++
+        if (this.runningApiCalls >= MAX_RUNNING_API_CALLS) this.channel.pause()
         Promise.resolve()
           .then(() => this.options.onApiCall(message.method, args))
           .then(
             (value) => this.send({ type: 'apiResult', id: message.id, ok: true, value }),
             (error) => this.send({ type: 'apiResult', id: message.id, ok: false, error: String(error?.message || error) })
           )
+          .finally(() => {
+            this.runningApiCalls--
+            if (this.runningApiCalls < MAX_RUNNING_API_CALLS && this.channel.isPaused()) this.channel.resume()
+          })
         return
       }
       case 'subscribe':
@@ -211,7 +311,7 @@ class PluginProcess extends EventEmitter {
         return
       case 'log':
         if (LOG_LEVELS.includes(message.level) && typeof message.message === 'string') {
-          this.options.log(message.level, message.message.slice(0, MAX_LOG_MESSAGE_LENGTH))
+          this.pluginLog.write(message.level, message.message)
         }
         return
       case 'pong':
@@ -256,6 +356,7 @@ class PluginProcess extends EventEmitter {
   handleExit(code, signal) {
     this.exited = true
     clearInterval(this.heartbeatTimer)
+    this.pluginLog.endWindow()
     const reason = this.killReason ? `The plugin process was stopped because ${this.killReason}` : `The plugin process exited${signal ? ` with signal ${signal}` : ` with code ${code}`}`
     const error = new PluginProcessError(reason)
     if (this.startWaiter) this.startWaiter.reject(error)
@@ -293,4 +394,4 @@ class PluginProcess extends EventEmitter {
   }
 }
 
-module.exports = { PluginProcess, PluginProcessError, PluginHookError, HOST_PATH }
+module.exports = { PluginProcess, PluginProcessError, PluginHookError, HOST_PATH, createMessageReader, MAX_RUNNING_API_CALLS }

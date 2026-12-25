@@ -129,13 +129,61 @@ async function isInPluginsFolder(outputDirectory) {
   if (global.MetadataPath) pluginsPaths.push(PluginManager.getDefaultPluginsPath())
 
   const foldCase = (path) => path.toUpperCase().toLowerCase()
-  const outputRealPath = foldCase(await realpathOfClosestExisting(outputDirectory))
+  let outputRealPath
+  try {
+    outputRealPath = foldCase(await realpathOfClosestExisting(outputDirectory))
+  } catch (error) {
+    // The destination or one of its parents cannot be resolved (e.g. a parent with no search
+    // permission, EACCES/EPERM/EROFS, or a symlink loop). This check runs for every upload, before
+    // the later mkdir that upstream relied on to report such errors, so map it the same way here:
+    // a 403 "folder not writable" for a permission error, otherwise an invalid-path 400, rather
+    // than letting a raw error fall through to a bare 500.
+    throw notWritableUploadError(error) || new UploadError(400, UPLOAD_INVALID_PATH_MESSAGE)
+  }
   for (const pluginsPath of pluginsPaths.filter(Boolean)) {
     const pluginsRealPath = foldCase(await realpathOfClosestExisting(pluginsPath))
     if (isSameOrSubPath(pluginsRealPath, outputRealPath)) return true
   }
   return false
 }
+
+const PROTECTED_LIBRARY_FOLDER_MESSAGE = 'A library folder cannot be inside, or contain, the server config, metadata or plugins folder'
+module.exports.PROTECTED_LIBRARY_FOLDER_MESSAGE = PROTECTED_LIBRARY_FOLDER_MESSAGE
+
+/**
+ * True when a library folder would overlap a server folder that must not be read or written as a
+ * library: the config folder (holds absdatabase.sqlite and its token secret), the metadata folder
+ * (holds backups and covers), and the plugins folders. An admin who could point a library at one of
+ * these could download the database through library-file serving and forge a root token, or drop
+ * files into the plugins folders. Both directions are refused (the folder inside a server folder, or
+ * a server folder inside it), with real paths and case folded like isInPluginsFolder.
+ *
+ * @param {string} folderPath
+ * @returns {Promise<boolean>}
+ */
+async function isProtectedServerFolder(folderPath) {
+  const PluginManager = require('../managers/PluginManager')
+  const protectedPaths = [global.ConfigPath, global.MetadataPath, PluginManager.getDevPluginsPath()]
+  if (global.MetadataPath) protectedPaths.push(PluginManager.getDefaultPluginsPath())
+
+  // A path that cannot be resolved (permissions, broken symlink) falls back to its resolved form
+  // rather than throwing, so a create/update is refused on its own merits and not a 500.
+  const safeRealPath = async (path) => {
+    try {
+      return await realpathOfClosestExisting(path)
+    } catch {
+      return filePathToPOSIX(Path.resolve(path))
+    }
+  }
+  const foldCase = (path) => path.toUpperCase().toLowerCase()
+  const folderRealPath = foldCase(await safeRealPath(folderPath))
+  for (const protectedPath of protectedPaths.filter(Boolean)) {
+    const protectedRealPath = foldCase(await safeRealPath(protectedPath))
+    if (isSameOrSubPath(protectedRealPath, folderRealPath) || isSameOrSubPath(folderRealPath, protectedRealPath)) return true
+  }
+  return false
+}
+module.exports.isProtectedServerFolder = isProtectedServerFolder
 
 class UploadError extends Error {
   /**
