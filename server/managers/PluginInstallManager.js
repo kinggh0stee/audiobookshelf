@@ -160,8 +160,10 @@ class PluginInstallManager {
       const record = await Database.pluginModel.findByPk(manifest.id)
       const signatureRefusal = await PluginManager.getSignatureRefusal(signature, { pinnedKey: record?.signingKey || null })
 
+      const warnings = await PluginManager.getReplaceWarnings(installed, record, { manifest, source: origin, signature })
+
       /** @type {StagedPlugin} */
-      const staged = { id: crypto.randomUUID(), extractedPath, pluginRoot, manifest, origin, sha256, signature, signatureRefusal, createdAt: Date.now(), expireTimer: null }
+      const staged = { id: crypto.randomUUID(), extractedPath, pluginRoot, manifest, origin, sha256, signature, signatureRefusal, warnings, createdAt: Date.now(), expireTimer: null }
       staged.expireTimer = setTimeout(() => this.discard(staged.id), this.maxAgeMs)
       staged.expireTimer.unref?.()
       this.staged.set(staged.id, staged)

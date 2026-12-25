@@ -5,7 +5,7 @@ const Logger = require('../../Logger')
 const Database = require('../../Database')
 const { getUnapprovedPermissions, mergePermissions, describePermissions } = require('../../utils/pluginManifest')
 const { hashPluginFolderWithContent } = require('../../utils/pluginFiles')
-const { verifyPluginSignature, getSignatureRefusal } = require('../../utils/pluginSignature')
+const { verifyPluginSignature, getSignatureRefusal, getKeyId } = require('../../utils/pluginSignature')
 const PluginSigningManager = require('../PluginSigningManager')
 const { PluginError } = require('../../utils/pluginError')
 const { PluginDevWatcher } = require('../../utils/pluginDevWatcher')
@@ -128,6 +128,40 @@ class PluginManagerInstall {
     return getSignatureRefusal(signature || { status: 'unsigned', publicKey: null, keyId: null, error: null }, { pinnedKey, expectedKey, requireSignatures, trustedKeys: trustedKeys.map((key) => key.publicKey) })
   }
 
+  /**
+   * What the root user should know before a plugin replaces the installed one with the same id. The id is only
+   * what the author wrote in the manifest, and the new files get the installed plugin's settings and data.
+   *
+   * @param {PluginEntry|null} existing
+   * @param {import('../../models/Plugin')|null} record
+   * @param {Object} replacement
+   * @param {import('../../utils/pluginManifest').PluginManifest} replacement.manifest
+   * @param {{ type: string, url?: string, repositoryId?: string, repositoryUrl?: string }|null} replacement.source
+   * @param {import('../../utils/pluginSignature').PluginSignature} replacement.signature
+   * @returns {Promise<string[]>}
+   */
+  async getReplaceWarnings(existing, record, { manifest, source, signature }) {
+    const warnings = []
+    const pinnedKey = record?.signingKey || null
+    const hasSameKey = signature.status === 'valid' && signature.publicKey === pinnedKey
+    if (existing?.manifest) {
+      const { name, version } = existing.manifest
+      const previousSource = existing.instance?.source || null
+      if (!hasSameKey && previousSource && source && !isSamePlace(previousSource, source)) {
+        warnings.push(`The installed "${name}" came${describeSource(previousSource)}, and this version comes from somewhere else. It gets the settings of the installed plugin, including saved passwords, and its stored data. Check that it is made by someone you trust.`)
+      }
+      if (semver.lt(manifest.version, version)) {
+        warnings.push(`Version ${manifest.version} is older than the installed version ${version}. An older version can have bugs that were fixed since.`)
+      }
+    }
+    if (pinnedKey && signature.status === 'valid' && !hasSameKey) {
+      const { trustedKeys } = await PluginSigningManager.getSettings()
+      const trustedKey = trustedKeys.find((key) => key.publicKey === signature.publicKey)
+      warnings.push(`The installed plugin was signed with key ${getKeyId(pinnedKey)}, and this version with key ${signature.keyId}${trustedKey ? `, your trusted key "${trustedKey.name}"` : ''}. Any trusted key can replace the key of any plugin, so check that this author now makes the plugin.`)
+    }
+    return warnings
+  }
+
   /** @returns {Promise<string>} path of a new empty temporary folder in the plugins folder */
   async createTempFolder() {
     const tempPath = Path.join(this.pluginsPath, `${INSTALL_TEMP_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`)
@@ -186,6 +220,7 @@ class PluginManagerInstall {
       }
       await this.checkSignature(signature, { pinnedKey: previousRecord?.signingKey || null, expectedKey })
       const signingKey = signature.status === 'valid' ? signature.publicKey : null
+      const warnings = await this.getReplaceWarnings(existing, previousRecord, { manifest, source, signature })
 
       let targetPath = Path.join(this.pluginsPath, manifest.id)
       if (existing) {

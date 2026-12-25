@@ -13,6 +13,7 @@ const archiver = require('../../../server/libs/archiver')
 const PluginManager = require('../../../server/managers/PluginManager')
 const PluginRepositoryManager = require('../../../server/managers/PluginRepositoryManager')
 const PluginInstallManager = require('../../../server/managers/PluginInstallManager')
+const PluginSigningManager = require('../../../server/managers/PluginSigningManager')
 const { getKeyId } = require('../../../server/utils/pluginSignature')
 const { makeSigningKey, signFiles } = require('./pluginSigningTestUtils')
 const { validateDownloadUrl, cleanFilename, MAX_STAGED } = PluginInstallManager
@@ -337,6 +338,22 @@ describe('PluginInstallManager', () => {
       expect((await PluginInstallManager.installStaged(older.id, {})).plugin.manifest.version).to.equal('1.5.0')
       expect(PluginManager.logs.get(PLUGIN_ID).filter((entry) => entry.level === 'warn')).to.have.length(2)
       expect(JSON.stringify([Logger.info.args, Logger.warn.args])).to.not.include('secret')
+    })
+
+    it('should warn when a trusted key replaces the key of the installed plugin, and not about the place when the key is the same', async () => {
+      const keyA = makeSigningKey()
+      const keyB = makeSigningKey()
+      const first = await PluginInstallManager.stageFromUrl((await serveZip('/plugin.zip', await signFiles(pluginFiles(), keyA.privateKey))).url)
+      await PluginInstallManager.installStaged(first.id, {})
+      await PluginSigningManager.addTrustedKey({ publicKey: keyB.publicKey, name: 'Other author' })
+
+      const sameAuthor = await PluginInstallManager.stageFromUpload((await uploadZip(await signFiles(pluginFiles({ version: '1.1.0' }), keyA.privateKey))).file)
+      expect(sameAuthor.warnings).to.deep.equal([])
+
+      const otherAuthor = await PluginInstallManager.stageFromUpload((await uploadZip(await signFiles(pluginFiles({ version: '1.1.0' }), keyB.privateKey))).file)
+      expect(otherAuthor.signatureRefusal).to.be.null
+      expect(otherAuthor.warnings).to.have.length(2)
+      expect(otherAuthor.warnings[1]).to.include(getKeyId(keyA.publicKey)).and.to.include(getKeyId(keyB.publicKey)).and.to.include('your trusted key "Other author"')
     })
 
     it('should leave a plugin waiting for approval unless its permissions were shown', async () => {

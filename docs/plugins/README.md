@@ -65,7 +65,7 @@ Plugin authors can [sign their plugins](#sign-a-plugin) with an Ed25519 key. The
 The server checks the signature whenever a plugin is installed, updated or approved, whether it comes from a repository, a zip file or a link:
 
 - A plugin with an invalid signature, for example one whose files were changed after it was signed, is refused.
-- The first signed version that is installed decides the plugin's key. Later versions must be signed with the same key, or with a trusted key. An update that is not signed, or is signed with another key, is refused, so whoever takes over a repository or a download link cannot replace the plugin with their own code. The key is kept when the plugin is uninstalled without deleting its data.
+- The first signed version that is installed decides the plugin's key. Later versions must be signed with the same key, or with a trusted key. An update that is not signed, or is signed with another key, is refused, so whoever takes over a repository or a download link cannot replace the plugin with their own code. They could still offer an older version that the author signed, so check the version when you update. The key is kept when the plugin is uninstalled without deleting its data.
 - A repository can list the key a plugin's releases are signed with. Releases that are not signed with it are refused.
 - **Trusted keys**, on the Signing tab, are the public keys of authors the root user trusts. Plugins signed with one show the name the root user gave it. An update signed with a trusted key can replace the key a plugin was signed with, for example when its author moved to a new key.
 - With **Require signatures** on, only plugins signed with a trusted key, or with the key their installed version was signed with, can be installed, updated or approved. Anyone can make a key and sign a plugin with it, so a signature with a key you have not trusted does not count, also when a repository lists that key. Plugins that were approved before keep running.
@@ -84,7 +84,7 @@ Plugins that are not in a repository can be installed from their zip file. On th
 
 Cancelling removes the temporary folder. The server also removes a checked plugin that is not installed within 30 minutes, and keeps at most 5 waiting at once.
 
-The page also gets warnings to show before an update: when the installed plugin came from somewhere else, and when the new version is older. A plugin's `id` is only what its author wrote in the manifest, and the new files get the settings, passwords and data of the installed plugin with that `id`. The warnings are written to the plugin's log too.
+The page also gets warnings to show before an update: when the installed plugin came from somewhere else, when the new version is older, and when it is signed with another (trusted) key. A plugin's `id` is only what its author wrote in the manifest, and the new files get the settings, passwords and data of the installed plugin with that `id`. The warnings are written to the plugin's log too.
 
 The Installed tab shows where each plugin came from: the link, without its query because that can hold an access token, or the name of the file. Repositories treat such a plugin like one [installed by hand](#installing-a-plugin-by-hand): a repository that has it offers its updates. Uploading or linking a new version of a plugin that came from a repository replaces it too, and it is then no longer tied to that repository.
 
@@ -883,7 +883,7 @@ All routes return `404` when plugins are off.
 | `PATCH /api/plugins/signing` | root | Body `{ "requireSignatures": true }` |
 | `POST /api/plugins/signing/keys` | root | Body `{ "publicKey": "<base64>", "name": "..." }`. Adds a trusted key. |
 | `DELETE /api/plugins/signing/keys/:keyId` | root | Removes a trusted key. `keyId` is the key id without spaces. |
-| `POST /api/plugins/install/url` | root | Body `{ "url": "https://..." }`. Downloads a plugin zip and checks it without installing it. Returns `{ staged }`: its `id`, the plugin's `pluginId`, `name`, `version`, `permissions` and `configFormFields`, its `origin`, `isInsecure` for http links, `sha256`, its `signature`, `signatureRefusal` when the signing rules would refuse it, the `installed` version if there is one, and `expiresAt`. |
+| `POST /api/plugins/install/url` | root | Body `{ "url": "https://..." }`. Downloads a plugin zip and checks it without installing it. Returns `{ staged }`: its `id`, the plugin's `pluginId`, `name`, `version`, `permissions` and `configFormFields`, its `origin`, `isInsecure` for http links, `sha256`, its `signature`, `signatureRefusal` when the signing rules would refuse it, `warnings` (sentences to show before replacing the installed version), the `installed` version if there is one, and `expiresAt`. |
 | `POST /api/plugins/install/upload` | root | Multipart form with one zip in the `file` field. Checks the plugin without installing it and returns `{ staged }`, like `install/url`. `413` if the file is too big. |
 | `POST /api/plugins/install/staged/:id` | root | Body `{ "permissions": { ... } }`. Installs or updates a plugin from `install/url` or `install/upload`, like `POST /api/plugins/install`. `404` if it was not found or expired. |
 | `DELETE /api/plugins/install/staged/:id` | root | Removes a checked plugin without installing it |
