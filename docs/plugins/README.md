@@ -778,15 +778,15 @@ await tester.emit('mediaProgress.finished', { userId: 'u1', libraryItemId: 'li1'
 await tester.stop() // runs shutdown
 ```
 
-| Function or property                                 | Description                                                                                                           |
-| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `run(hook, props, ...args)`                          | Runs a hook with a `context` that has `props`, such as `user` or `libraryItem`, and returns what it returned          |
-| `emit(event, payload)`                               | Runs the plugin's handlers for a server event. Returns `{ handlers, errors }`: errors are logged, as the server does. |
-| `saveConfig(values)`, `saveUserConfig(user, values)` | Runs `onConfigSave` or `onUserConfigSave`, then saves the values                                                      |
-| `config`, `storage`, `getUserStorage(id)`            | Copies of the saved settings, the plugin's storage and a user's storage                                               |
-| `logs`                                               | What the plugin logged: `[{ level, message }]`                                                                        |
-| `handlerCount(event)`                                | The number of handlers the plugin added for an event                                                                  |
-| `loadPlugin(folder)`                                 | Reads and checks the manifest and `index.js` without running anything                                                 |
+| Function or property                                 | Description                                                                                                                                   |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run(hook, props, ...args)`                          | Runs a hook with a `context` that has `props`, such as `user` or `libraryItem`, and returns what it returned                                  |
+| `emit(event, payload)`                               | Runs the plugin's handlers for a server event. Returns `{ handlers, errors }`: errors are logged, as the server does.                         |
+| `saveConfig(values)`, `saveUserConfig(user, values)` | Runs `onConfigSave` or `onUserConfigSave`, then saves the values                                                                              |
+| `config`, `storage`, `getUserStorage(id)`            | Copies of the saved settings, the plugin's storage and a user's storage                                                                       |
+| `logs`                                               | What the plugin logged: `[{ level, message }]`                                                                                                |
+| `handlerCount(event)`                                | The number of handlers the plugin added for an event                                                                                          |
+| `loadPlugin(folder)`                                 | Reads and checks the manifest, and loads `index.js`: its top-level code runs, but no hooks. Do not use it to check a plugin you do not trust. |
 
 Like the server, the kit copies values as JSON between the test and the plugin, checks the plugin's [permissions](#isolation-and-permissions), applies the storage limits, and aborts `context.signal` when a hook takes longer than `timeoutMs` (30 seconds). It does not check form values, what `onPage`, `onPanel`, `onRequest` and `onMetadataSearch` return, or network access: the server does, and logs what it rejects in the [plugin's log](#plugin-logs).
 
