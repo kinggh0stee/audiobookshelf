@@ -12,6 +12,27 @@ const { describeSource, INSTALL_TEMP_PREFIX, BACKUP_TEMP_PREFIX, DOWNLOAD_TEMP_P
  * @typedef {import('../PluginManager').PluginEntry} PluginEntry
  */
 
+/**
+ * @param {import('../../models/Plugin').PluginSource} previous
+ * @param {{ type: string, url?: string, repositoryId?: string, repositoryUrl?: string }} next
+ * @returns {boolean} both come from the same repository, or from links to the same place. Nobody can tell for files.
+ */
+function isSamePlace(previous, next) {
+  if (previous.type !== next.type) return false
+  if (next.type === 'repository') return previous.repositoryId === next.repositoryId || previous.repositoryUrl === next.repositoryUrl
+  if (next.type !== 'url') return true
+  // On sites like GitHub, the first two folders of the path are the project
+  const getPlace = (url) => {
+    const { origin, pathname } = new URL(url)
+    return [origin, ...pathname.split('/').slice(1, -1).slice(0, 2)].join('/').toLowerCase()
+  }
+  try {
+    return getPlace(previous.url) === getPlace(next.url)
+  } catch {
+    return false
+  }
+}
+
 /** Installing plugins, checking signatures and reloading development plugins. The methods are added to PluginManager. */
 class PluginManagerInstall {
   /**
@@ -76,6 +97,30 @@ class PluginManagerInstall {
       }
       if (changed) this.notifyPluginsChanged()
     })
+  }
+
+  /**
+   * What the root user should know before a plugin replaces the installed one with the same id. The id is only
+   * what the author wrote in the manifest, and the new files get the installed plugin's settings and data.
+   *
+   * @param {PluginEntry|null} existing
+   * @param {Object} replacement
+   * @param {import('../../utils/pluginManifest').PluginManifest} replacement.manifest
+   * @param {{ type: string, url?: string, repositoryId?: string, repositoryUrl?: string }|null} replacement.source
+   * @returns {string[]}
+   */
+  getReplaceWarnings(existing, { manifest, source }) {
+    const warnings = []
+    if (!existing?.manifest) return warnings
+    const { name, version } = existing.manifest
+    const previousSource = existing.instance?.source || null
+    if (previousSource && source && !isSamePlace(previousSource, source)) {
+      warnings.push(`The installed "${name}" came${describeSource(previousSource)}, and this version comes from somewhere else. It gets the settings of the installed plugin, including saved passwords, and its stored data. Check that it is made by someone you trust.`)
+    }
+    if (semver.lt(manifest.version, version)) {
+      warnings.push(`Version ${manifest.version} is older than the installed version ${version}. An older version can have bugs that were fixed since.`)
+    }
+    return warnings
   }
 
   /** @returns {Promise<string>} path of a new empty temporary folder in the plugins folder */
@@ -143,6 +188,7 @@ class PluginManagerInstall {
       const wasRunning = existing?.status === 'running'
       // An update does not turn on a plugin that the root user approved and then disabled
       const isEnabled = !(existing && previousRecord?.approvedHash && !previousRecord.isEnabled)
+      const warnings = this.getReplaceWarnings(existing, { manifest, source })
 
       /** Read the installed version again and start it if it was running */
       const bringBackExisting = async () => {
@@ -223,6 +269,7 @@ class PluginManagerInstall {
         await fs.remove(backupPath).catch((error) => Logger.error(`[PluginManager] Failed to remove "${backupPath}"`, error))
       }
       this.logPlugin(manifest, 'info', `${existing ? 'Updated' : 'Installed'} plugin "${manifest.name}" v${manifest.version}${describeSource(source)}`)
+      for (const warning of warnings) this.logPlugin(manifest, 'warn', warning)
       this.notifyPluginsChanged()
 
       let message = null

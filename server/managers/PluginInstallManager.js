@@ -26,6 +26,7 @@ const STAGED_NOT_FOUND = 'This plugin was not found. Upload it or enter its link
  * @property {import('../utils/pluginManifest').PluginManifest} manifest
  * @property {{ type: 'url', url: string }|{ type: 'file', filename: string }} origin
  * @property {string} sha256 of the zip
+ * @property {string[]} warnings what the root user should know before replacing the installed plugin with it
  * @property {number} createdAt
  * @property {NodeJS.Timeout} expireTimer
  */
@@ -89,7 +90,7 @@ class PluginInstallManager {
     const { url, error } = validateDownloadUrl(urlInput)
     if (error) throw new PluginError(400, error)
 
-    Logger.info(`[PluginInstallManager] Downloading a plugin from "${url}"`)
+    Logger.info(`[PluginInstallManager] Downloading a plugin from "${redactUrlQuery(url)}"`)
     const zipPath = PluginManager.getTempDownloadPath()
     try {
       let sha256 = null
@@ -98,7 +99,7 @@ class PluginInstallManager {
       } catch (downloadError) {
         throw new PluginError(400, downloadError.message)
       }
-      return await this.stageZip(zipPath, { type: 'url', url }, sha256, 'The download')
+      return await this.stageZip(zipPath, { type: 'url', url: redactUrlQuery(url) }, sha256, 'The download')
     } finally {
       await fs.remove(zipPath).catch(() => {})
     }
@@ -149,8 +150,10 @@ class PluginInstallManager {
       const installed = PluginManager.getPlugin(manifest.id)
       if (installed?.isDev) throw new Error(`A plugin with id "${manifest.id}" is in the development plugins folder`)
 
+      const warnings = PluginManager.getReplaceWarnings(installed, { manifest, source: origin })
+
       /** @type {StagedPlugin} */
-      const staged = { id: crypto.randomUUID(), extractedPath, pluginRoot, manifest, origin, sha256, createdAt: Date.now(), expireTimer: null }
+      const staged = { id: crypto.randomUUID(), extractedPath, pluginRoot, manifest, origin, sha256, warnings, createdAt: Date.now(), expireTimer: null }
       staged.expireTimer = setTimeout(() => this.discard(staged.id), this.maxAgeMs)
       staged.expireTimer.unref?.()
       this.staged.set(staged.id, staged)
@@ -187,7 +190,9 @@ class PluginInstallManager {
       origin: staged.origin,
       isInsecure: staged.origin.type === 'url' && staged.origin.url.startsWith('http:'),
       sha256: staged.sha256,
-      installed: installed?.manifest ? { name: installed.manifest.name, version: installed.manifest.version, source: installed.instance?.source || null } : null,
+      // What to check before replacing the installed plugin, e.g. that this one comes from somewhere else
+      warnings: staged.warnings || [],
+      installed: installed?.manifest ? { name: installed.manifest.name, version: installed.manifest.version, source: PluginManager.toJSONForAdmin(installed).source } : null,
       expiresAt: staged.createdAt + this.maxAgeMs
     }
   }
