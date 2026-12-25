@@ -60,7 +60,7 @@ Plugins installed from a repository by the root user are approved when they are 
 
 - **Reload** stops a plugin, reads its files again and starts it. Use it after changing a plugin's files.
 - **Reload All** does the same for every plugin, and finds plugin folders that were added or removed.
-- **Disable** stops a plugin. It stays stopped until it is enabled again.
+- **Disable** stops a plugin. It stays stopped until it is enabled again, also when it is updated.
 - **Uninstall** stops a plugin and deletes its folder. Its settings and stored data are kept, so installing it again brings them back, unless you choose to delete them too.
 
 ### Backups and authentication settings

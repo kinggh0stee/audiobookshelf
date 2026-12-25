@@ -6,6 +6,7 @@ const Path = require('path')
 const fs = require('fs/promises')
 const crypto = require('crypto')
 const http = require('http')
+const fsExtra = require('../../../server/libs/fsExtra')
 const { symlinkFolder } = require('../symlinkTestUtils')
 
 const Database = require('../../../server/Database')
@@ -1019,6 +1020,52 @@ module.exports.onConfigSave = async (context, config) => {
       expect(after.version).to.equal('1.0.0')
       expect(after.approvedHash).to.equal(before.approvedHash)
       expect(after.source).to.be.null
+    })
+
+    it('should keep a disabled plugin stopped when it is updated', async () => {
+      await writePlugin('example', exampleManifest())
+      await PluginManager.reloadAll()
+      await PluginManager.disablePlugin(PLUGIN_ID)
+
+      const { plugin, message } = await PluginManager.installPluginFromFolder(await writeInstallFolder(exampleManifest({ version: '2.0.0' })), { source })
+      expect(plugin.status).to.equal('disabled')
+      expect(plugin.manifest.version).to.equal('2.0.0')
+      expect(message).to.match(/still disabled/)
+      expect(calls('example', 'init')).to.have.length(1)
+
+      // The new version is approved
+      expect((await PluginManager.enablePlugin(PLUGIN_ID)).status).to.equal('running')
+    })
+
+    it('should keep the installed version when its folder cannot be moved', async () => {
+      await writePlugin('example', exampleManifest())
+      await PluginManager.reloadAll()
+      const folder = await writeInstallFolder(exampleManifest({ version: '2.0.0' }))
+      const move = fsExtra.move
+      sinon.stub(fsExtra, 'move').callsFake((from, to) => (from === Path.join(pluginsPath, 'example') ? Promise.reject(new Error('EBUSY: resource busy or locked')) : move(from, to)))
+
+      const error = await PluginManager.installPluginFromFolder(folder, { source }).catch((e) => e)
+      expect(error.status).to.equal(500)
+      expect(error.message).to.match(/so it was kept: EBUSY/)
+      const plugin = PluginManager.getLoadedPlugin(PLUGIN_ID)
+      expect(plugin.manifest.version).to.equal('1.0.0')
+      expect(plugin.status).to.equal('running')
+    })
+
+    it('should say where the installed version is when it cannot be put back', async () => {
+      await writePlugin('example', exampleManifest())
+      await PluginManager.reloadAll()
+      const folder = await writeInstallFolder(exampleManifest({ version: '2.0.0' }))
+      const move = fsExtra.move
+      sinon.stub(fsExtra, 'move').callsFake((from, to) => (to === Path.join(pluginsPath, 'example') ? Promise.reject(new Error('EBUSY: resource busy or locked')) : move(from, to)))
+
+      const error = await PluginManager.installPluginFromFolder(folder, { source }).catch((e) => e)
+      expect(error.message).to.match(/Failed to move the plugin into the plugins folder/)
+      // Shown on the Plugins page, not gone from it
+      expect(PluginManager.plugins.map((plugin) => [plugin.dirname, plugin.status])).to.deep.equal([['example', 'failed']])
+      const [backupName] = (await fs.readdir(pluginsPath)).filter((name) => name.startsWith('.backup-'))
+      expect(Logger.error.args.some(([message]) => message.includes(backupName) && message.includes('move them to'))).to.be.true
+      expect((await Database.pluginModel.findByPk(PLUGIN_ID)).version).to.equal('1.0.0')
     })
 
     it('should keep a new plugin that fails to start and say why', async () => {

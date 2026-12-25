@@ -765,30 +765,53 @@ class PluginManager {
       const previousRecord = await Database.pluginModel.findByPk(manifest.id)
       const previousValues = previousRecord ? { isEnabled: previousRecord.isEnabled, approvedHash: previousRecord.approvedHash, source: previousRecord.source, name: previousRecord.name, version: previousRecord.version } : null
       const wasRunning = existing?.status === 'running'
+      // An update does not turn on a plugin that the root user approved and then disabled
+      const isEnabled = !(existing && previousRecord?.approvedHash && !previousRecord.isEnabled)
+
+      /** Read the installed version again and start it if it was running */
+      const bringBackExisting = async () => {
+        const restored = await this.discover({ basePath: Path.dirname(existing.path), dirname: Path.basename(existing.path), isDev: false })
+        this.plugins.push(restored)
+        if (wasRunning && this.canStart(restored)) await this.start(restored)
+        this.notifyPluginsChanged()
+      }
 
       let backupPath = null
       if (existing) {
         await this.stop(existing)
         this.plugins = this.plugins.filter((p) => p !== existing)
-        backupPath = Path.join(this.pluginsPath, `${BACKUP_TEMP_PREFIX}${existing.dirname}-${Date.now()}`)
-        await fs.move(existing.path, backupPath)
+        const newBackupPath = Path.join(this.pluginsPath, `${BACKUP_TEMP_PREFIX}${existing.dirname}-${Date.now()}`)
+        try {
+          await fs.move(existing.path, newBackupPath)
+          backupPath = newBackupPath
+        } catch (error) {
+          // For example a file that is open on Windows, or a folder the server cannot write
+          Logger.error(`[PluginManager] Failed to move the installed version of plugin "${manifest.name}" out of the way`, error)
+          await bringBackExisting()
+          throw new PluginError(500, `The installed version could not be replaced, so it was kept: ${error.message}`)
+        }
       }
 
+      // Each step is tried even if one before it fails, so the installed version comes back if that is possible at all
       const restorePrevious = async () => {
-        await fs.remove(targetPath)
-        if (backupPath) await fs.move(backupPath, targetPath)
-        const record = await Database.pluginModel.findByPk(manifest.id)
-        if (record && previousValues) {
-          record.set(previousValues)
-          await record.save()
-        } else if (record) {
-          await record.destroy()
+        try {
+          await fs.remove(targetPath)
+          if (backupPath) await fs.move(backupPath, targetPath)
+        } catch (error) {
+          Logger.error(`[PluginManager] Failed to put the installed version of plugin "${manifest.name}" back.${backupPath ? ` Its files are in "${backupPath}": move them to "${targetPath}" and reload the plugins.` : ''}`, error)
         }
-        if (existing) {
-          const restored = await this.discover({ basePath: Path.dirname(targetPath), dirname: Path.basename(targetPath), isDev: false })
-          this.plugins.push(restored)
-          if (wasRunning && this.canStart(restored)) await this.start(restored)
+        try {
+          const record = await Database.pluginModel.findByPk(manifest.id)
+          if (record && previousValues) {
+            record.set(previousValues)
+            await record.save()
+          } else if (record) {
+            await record.destroy()
+          }
+        } catch (error) {
+          Logger.error(`[PluginManager] Failed to put the database record of plugin "${manifest.name}" back`, error)
         }
+        if (existing) await bringBackExisting()
       }
 
       try {
@@ -801,16 +824,15 @@ class PluginManager {
 
       const plugin = await this.discover({ basePath: Path.dirname(targetPath), dirname: Path.basename(targetPath), isDev: false })
       if (plugin.status !== 'failed') {
-        await this.saveRecord(plugin, { isEnabled: true, approvedHash: plugin.hash, source })
+        await this.saveRecord(plugin, { isEnabled, approvedHash: plugin.hash, source })
         plugin.status = 'disabled'
-        await this.start(plugin)
+        if (isEnabled) await this.start(plugin)
       }
 
-      if (plugin.status !== 'running' && existing) {
+      if (plugin.status === 'failed' && existing) {
         const error = plugin.error
         await this.cleanUp(plugin)
         await restorePrevious()
-        this.notifyPluginsChanged()
         throw new PluginError(400, `Version ${manifest.version} of "${manifest.name}" failed to start, so the installed version was put back. ${error}`)
       }
 
@@ -821,9 +843,15 @@ class PluginManager {
       Logger.info(`[PluginManager] ${existing ? 'Updated' : 'Installed'} plugin "${manifest.name}" v${manifest.version}${source ? ` from "${source.repositoryName}"` : ''}`)
       this.notifyPluginsChanged()
 
+      let message = null
+      if (!isEnabled) {
+        message = `"${manifest.name}" was updated to v${manifest.version}. It is still disabled: enable it to start it.`
+      } else if (plugin.status !== 'running') {
+        message = `The plugin was installed but failed to start: ${plugin.error}`
+      }
       return {
         plugin,
-        message: plugin.status === 'running' ? null : `The plugin was installed but failed to start: ${plugin.error}`
+        message
       }
     })
   }
