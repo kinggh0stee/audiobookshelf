@@ -15,6 +15,7 @@ const { isSameOrSubPath } = require('../utils/fileUtils')
 const { validatePluginManifest, validateFormValues, getDefaultFormValues, redactSecrets } = require('../utils/pluginManifest')
 const { hashPluginFolder, clearRequireCache } = require('../utils/pluginFiles')
 const { createPluginApiV1 } = require('../utils/pluginApi')
+const { redactUrlQuery } = require('../utils/pluginUrls')
 
 /** A plugin init that takes longer than this is marked as failed so the server can start */
 const DEFAULT_INIT_TIMEOUT_MS = 30000
@@ -1080,7 +1081,8 @@ class PluginManager {
       wasApproved: !!instance?.approvedHash,
       isEnabled: !!instance?.isEnabled,
       hasRecord: !!instance,
-      source: instance?.source || null,
+      // The link of the repository can have an access token in it
+      source: instance?.source ? { ...instance.source, ...(instance.source.repositoryUrl ? { repositoryUrl: redactUrlQuery(instance.source.repositoryUrl) } : {}) } : null,
       manifest,
       config,
       secretsSet
