@@ -937,7 +937,10 @@ module.exports.onConfigSave = async (context, config) => {
       })
 
       it('should not let code of a stopped version replace what the new version stored', async () => {
-        const { storage, events } = getContext()
+        const { storage, events, users } = getContext()
+        await Database.userModel.create({ id: 'u1', username: 'user', pash: 'hash', type: 'user', isActive: true, permissions: {}, bookmarks: [], extraData: {} })
+        const userStorage = await users.storage('u1')
+        await userStorage.set('version', 'one')
         // Not awaited: saved before the plugin starts again
         storage.set('version', 'one')
         await PluginManager.reloadPlugin(PLUGIN_ID)
@@ -948,8 +951,11 @@ module.exports.onConfigSave = async (context, config) => {
         // As in a timer that was not cleared, where an error would stop the server
         await storage.set('version', 'old')
         await storage.delete('version')
+        await userStorage.set('version', 'old')
+        await (await users.storage('u1')).set('version', 'old')
         events.on('libraryItem.added', () => {})
         expect((await Database.pluginModel.findByPk(PLUGIN_ID)).extraData).to.deep.equal({ version: 'two' })
+        expect(await (await current.users.storage('u1')).get('version')).to.equal('one')
         expect(Logger.warn.args.filter(([message]) => /still ran code after it was stopped/.test(message))).to.have.length(1)
       })
 

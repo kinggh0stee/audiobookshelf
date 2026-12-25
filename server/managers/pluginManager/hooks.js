@@ -1,6 +1,6 @@
 const Logger = require('../../Logger')
 const { validateFormValues, PANEL_EXTENSION_TARGETS } = require('../../utils/pluginManifest')
-const { createUserStorageApi, toPlainUser } = require('../../utils/pluginApi')
+const { toPlainUser } = require('../../utils/pluginApi')
 const { getExtensionEntity } = require('../../utils/pluginEntities')
 const { normalizePanel } = require('../../utils/pluginResults')
 const { isPlainObject, TimeoutError, PluginStoppedError, formatDuration, withTimeout } = require('./shared')
@@ -137,7 +137,8 @@ class PluginManagerHooks {
     return {
       user: toPlainUser(user),
       userConfig: this.getUserConfig(plugin, userData),
-      userStorage: createUserStorageApi(this, plugin, user.id, userData)
+      // Becomes context.userStorage, the storage API
+      userStorage: { userId: user.id, storage: userData?.storage }
     }
   }
 

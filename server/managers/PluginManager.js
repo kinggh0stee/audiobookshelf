@@ -551,7 +551,7 @@ class PluginManager {
     plugin.module = null
     clearRequireCache(await this.getFolderPaths(plugin))
     // Writes the plugin made before it stopped are saved before it can start again and read its storage
-    await plugin.storageQueue
+    if (plugin.manifest) await this.storageQueues.get(`plugin:${plugin.manifest.id}`)
   }
 
   /** Stop all running plugins, e.g. when the server stops. Does not change whether they are enabled. */

@@ -464,7 +464,9 @@ A plugin must export the hooks its manifest needs: `onAction` for action extensi
 
 When a hook times out or the plugin stops, `context.signal` aborts. Pass it to `fetch` and other calls that take an `AbortSignal`, so they stop too. The plugin's own code keeps running after a time limit: the server only stops waiting for it.
 
-When a plugin stops, its event handlers and scheduled jobs are removed for you. Stop your own timers and close connections in `shutdown`, or they keep running in the server after the plugin was disabled or updated.
+When a plugin stops, its event handlers and scheduled jobs are removed for you. Stop your own timers and close connections in `shutdown`, or they keep running in the server after the plugin was disabled or updated. That also goes for hooks it added to the models in `internals.Database`, listeners on `internals.SocketAuthority` and servers it started. So for these plugins **Disable** and **Uninstall** only stop what `shutdown` stops; restart the server to be sure. What such leftover code stores with `context.storage` or `userStorage` is not saved, and the server logs a warning, so an old version cannot replace what the new one stored.
+
+An `init` that fails or takes too long is not undone either: `shutdown` is not called, and timers and hooks that `init` already set up keep running. Do what can fail first, and set up timers last.
 
 If a hook or an event handler throws, the error is logged and the server keeps running. Errors from code that runs outside hooks and event handlers, such as a timer or a promise you do not await, are not caught for you. Catch them yourself: **an unhandled promise rejection stops the server.**
 
