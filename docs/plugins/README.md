@@ -424,6 +424,8 @@ Every text in the manifest can have a translation key next to it: `labelKey` for
 }
 ```
 
+Everyone who can use some part of the plugin gets all its translations for their language, also the ones for admin settings and pages. Do not put anything private in them.
+
 The web client shows the text in the language the user chose. For a language with a region, such as `de-at`, it falls back to the language without region (`de`), then to the text in the manifest. Language codes are those of the web client, in lower case. Keys start with a letter and contain letters, numbers, `.`, `_` and `-`. `localization` can be at most 256 KB of JSON. Metadata provider labels, plugin names, and text that hooks return are not translated.
 
 ### index.js
