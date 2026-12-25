@@ -73,7 +73,14 @@ While plugins are on, only the root user can create, download, restore or upload
 
 Admins can still see the list of backups and delete backups.
 
-A restore keeps which plugins are approved and enabled, where they were installed from, and the list of plugin repositories, as they were before the restore. Plugin settings and stored data come from the backup. A plugin that was not in the database before the restore needs approval again. After the restore, all plugins are stopped and started again.
+For the same reason, while plugins are on:
+
+- Only the root user can change which other sites can use the server's API (`allowedOrigins`) and whether other sites can show Audiobookshelf in a frame (`allowIframe`).
+- Files in a library that browsers could show as a web page, like HTML and SVG files, are always downloaded. Users who can upload could otherwise send the root user a link to a page that acts as them.
+
+None of this applies while plugins are off, so an admin could have used it before you turned plugins on. If your server has admins you do not fully trust, check the users and the authentication settings first.
+
+A restore keeps which plugins are approved and enabled, where they were installed from, and the list of plugin repositories, as they were before the restore. Plugin settings and stored data come from the backup. A plugin that was installed after the backup was made keeps running, but starts with its default settings and no stored data. A plugin that was not in the database before the restore needs approval again. All plugins are stopped during the restore and started again after it, also when it fails.
 
 ### Development plugins folder
 

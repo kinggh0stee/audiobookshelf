@@ -1,6 +1,10 @@
 const { expect } = require('chai')
 const { Sequelize } = require('sequelize')
 const sinon = require('sinon')
+const express = require('express')
+const fs = require('fs/promises')
+const os = require('os')
+const Path = require('path')
 
 const Database = require('../../../server/Database')
 const ApiRouter = require('../../../server/routers/ApiRouter')
@@ -298,6 +302,72 @@ describe('LibraryItemController', () => {
       }
       await LibraryItemController.batchDelete.bind(apiRouter)(fakeReq, fakeRes)
       expect(fakeRes.sendStatus.calledWith(403)).to.be.true
+    })
+  })
+
+  describe('library files while plugins are on', () => {
+    let folder
+    let server
+    let baseUrl
+
+    beforeEach(async () => {
+      folder = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-library-files-'))
+      const app = express()
+      app.get('/:kind/:filename', (req, res) => {
+        const file = { isEBookFile: true, metadata: { path: Path.join(folder, req.params.filename) } }
+        req.libraryFile = file
+        req.user = { username: 'user' }
+        req.libraryItem = { media: { title: 'Book', ebookFile: file } }
+        if (req.params.kind === 'ebook') LibraryItemController.getEBookFile(req, res)
+        else LibraryItemController.getLibraryFile(req, res)
+      })
+      server = await new Promise((resolve) => {
+        const listening = app.listen(0, '127.0.0.1', () => resolve(listening))
+      })
+      baseUrl = `http://127.0.0.1:${server.address().port}`
+    })
+
+    afterEach(async () => {
+      global.XAccel = undefined
+      server.closeAllConnections()
+      await new Promise((resolve) => server.close(resolve))
+      await fs.rm(folder, { recursive: true, force: true })
+    })
+
+    async function getHeaders(kind, filename) {
+      await fs.writeFile(Path.join(folder, filename), '<script>alert(1)</script>')
+      const response = await global.fetch(`${baseUrl}/${kind}/${encodeURIComponent(filename)}`)
+      await response.arrayBuffer()
+      const disposition = response.headers.get('content-disposition')
+      return { isDownload: !!disposition?.startsWith('attachment'), nosniff: response.headers.get('x-content-type-options') === 'nosniff' }
+    }
+
+    it('should not let browsers show files that could be a web page', async () => {
+      sinon.stub(PluginManager, 'enabled').value(true)
+      for (const filename of ['a.html', 'a.HTM', 'a.xhtml', 'a.svg', 'a.xml', 'a.unknown', 'noextension', 'ü "b".html']) {
+        expect(await getHeaders('file', filename), filename).to.deep.equal({ isDownload: true, nosniff: true })
+      }
+      // Browsers would guess the type of this one from what is in it
+      expect(await getHeaders('ebook', 'a.azw3')).to.deep.equal({ isDownload: true, nosniff: true })
+    })
+
+    it('should still show media, images, text and PDF files', async () => {
+      sinon.stub(PluginManager, 'enabled').value(true)
+      for (const filename of ['a.mp3', 'a.M4B', 'cover.jpg', 'desc.txt', 'a.pdf']) {
+        expect(await getHeaders('file', filename), filename).to.deep.equal({ isDownload: false, nosniff: true })
+      }
+    })
+
+    it('should tell the reverse proxy too when it sends the file', async () => {
+      sinon.stub(PluginManager, 'enabled').value(true)
+      global.XAccel = '/protected'
+      expect(await getHeaders('file', 'a.html')).to.deep.equal({ isDownload: true, nosniff: true })
+    })
+
+    it('should not change the headers while plugins are off', async () => {
+      sinon.stub(PluginManager, 'enabled').value(false)
+      expect(await getHeaders('file', 'a.html')).to.deep.equal({ isDownload: false, nosniff: false })
+      expect(await getHeaders('ebook', 'a.azw3')).to.deep.equal({ isDownload: false, nosniff: false })
     })
   })
 })
