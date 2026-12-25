@@ -74,12 +74,63 @@ test('keeps failed updates and sends them again with the job', async () => {
   assert.deepStrictEqual(await tester.run('onJob', {}, 'retry'), { error: 'Sent 0 of 1 update(s). The rest are sent next time.' })
 
   failRequests = false
-  assert.deepStrictEqual(await tester.run('onJob', {}, 'retry'), { message: 'Sent 1 update(s)' })
+  assert.deepStrictEqual(await tester.run('onJob', {}, 'retry'), { message: 'Sent 1 of 1 update(s)' })
   assert.deepStrictEqual(tester.storage.queue, [])
   // The same update, sent again
   assert.strictEqual(requests.length, 3)
   assert.strictEqual(requests[2].body.id, requests[0].body.id)
   assert.deepStrictEqual(await tester.run('onJob', {}, 'retry'), { message: 'Nothing to send' })
+  await tester.stop()
+})
+
+test('keeps every update when several fail at the same time', async () => {
+  const names = ['alice', 'bob', 'carol', 'dave']
+  const tester = createPluginTester(pluginPath, { config, users: names.map((name) => ({ id: name, username: name, type: 'user', config: { syncProgress: true } })), libraryItems })
+  await tester.start()
+
+  failRequests = true
+  await Promise.all(names.map((name) => tester.emit('mediaProgress.updated', progress(name, 'li1'))))
+  assert.deepStrictEqual(tester.storage.queue.map(({ update }) => update.user.id).sort(), names)
+
+  // Another one fails while the job sends these
+  /** @type {Promise<any>|null} */
+  let finished = null
+  global.fetch = async (url, options) => {
+    if (!finished) finished = tester.emit('mediaProgress.finished', progress('alice', 'li1', { isFinished: true, progress: 1 }))
+    return new Response(null, { status: JSON.parse(String(options?.body)).event === 'finished' ? 503 : 200 })
+  }
+  assert.deepStrictEqual(await tester.run('onJob', {}, 'retry'), { message: 'Sent 4 of 4 update(s)' })
+  await finished
+  assert.deepStrictEqual(
+    tester.storage.queue.map(({ update }) => update.event),
+    ['finished']
+  )
+  await tester.stop()
+})
+
+test('does not send queued updates after a user turned it off, or to another address', async () => {
+  const tester = createPluginTester(pluginPath, { config, users: [users[0], { ...users[1], config: { syncProgress: true } }], libraryItems })
+  await tester.start()
+  failRequests = true
+  await tester.emit('mediaProgress.finished', progress('u1', 'li1', { isFinished: true, progress: 1 }))
+  await tester.emit('mediaProgress.finished', progress('u2', 'li1', { isFinished: true, progress: 1 }))
+  failRequests = false
+  requests = []
+
+  await tester.saveUserConfig('u1', { syncProgress: false })
+  assert.deepStrictEqual(await tester.run('onJob', {}, 'retry'), { message: 'Sent 1 of 2 update(s), removed 1 that should not be sent any more' })
+  assert.deepStrictEqual(
+    requests.map((request) => request.body.user.id),
+    ['u2']
+  )
+
+  failRequests = true
+  await tester.emit('mediaProgress.finished', progress('u2', 'li2', { isFinished: true, progress: 1 }))
+  failRequests = false
+  requests = []
+  await tester.saveConfig({ endpointUrl: 'https://other.example.com/abs' })
+  assert.deepStrictEqual(await tester.run('onJob', {}, 'retry'), { message: 'Sent 0 of 1 update(s), removed 1 that should not be sent any more' })
+  assert.deepStrictEqual([requests, tester.storage.queue], [[], []])
   await tester.stop()
 })
 

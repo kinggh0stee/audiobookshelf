@@ -734,6 +734,17 @@ function validateJobs(jobs, errors) {
 }
 
 /**
+ * @param {string} path a route path
+ * @param {string} otherPath
+ * @returns {boolean} every request that matches otherPath matches path too
+ */
+function coversRoutePath(path, otherPath) {
+  const segments = path.split('/')
+  const otherSegments = otherPath.split('/')
+  return segments.length === otherSegments.length && segments.every((segment, index) => (segment.startsWith(':') ? otherSegments[index] !== '' : segment === otherSegments[index]))
+}
+
+/**
  * @param {*} routes
  * @param {string[]} errors
  * @returns {PluginRoute[]}
@@ -784,6 +795,13 @@ function validateRoutes(routes, errors) {
       return
     }
     seen.add(shape)
+    // Routes are tried in order, so with "/items/:id" first, "/items/export" would never be used: requests
+    // for it would get the access of the first route
+    const earlier = normalized.find((other) => other.method === method && coversRoutePath(other.path, route.path))
+    if (earlier) {
+      errors.push(`"${path}" is never used, because "${earlier.path}" before it matches the same requests. Put "${route.path}" first.`)
+      return
+    }
     normalized.push({ method, path: route.path, access })
   })
   return normalized
@@ -1066,7 +1084,7 @@ function validatePluginManifest(manifest) {
   let requiredServerVersion = null
   if (manifest.requiredServerVersion !== undefined && manifest.requiredServerVersion !== null) {
     if (typeof manifest.requiredServerVersion !== 'string' || !semver.validRange(manifest.requiredServerVersion)) {
-      errors.push('"requiredServerVersion" must be a valid semver range (e.g. >=3.1.0)')
+      errors.push('"requiredServerVersion" must be a valid semver range (e.g. >=3.0.0)')
     } else {
       requiredServerVersion = manifest.requiredServerVersion
     }

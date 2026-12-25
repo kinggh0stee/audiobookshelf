@@ -239,7 +239,7 @@ export interface PluginManifest {
   descriptionKey?: string
   repositoryUrl?: string | null
   documentationUrl?: string | null
-  /** semver range, e.g. ">=3.1.0". The plugin does not start on other server versions. */
+  /** semver range, e.g. ">=3.0.0". The plugin does not start on other server versions. */
   requiredServerVersion?: string | null
   permissions?: Permissions | null
   /** Settings form for admins */
@@ -387,6 +387,12 @@ export interface PluginUser {
   type: AccountType
 }
 
+/** The user a hook runs for */
+export interface PluginHookUser extends PluginUser {
+  /** What the user can do on the server. Check these before you change something for them. */
+  permissions: { update: boolean; delete: boolean; download: boolean; upload: boolean }
+}
+
 export interface MediaProgress {
   id: string
   userId: string
@@ -465,6 +471,12 @@ export interface PluginStorage {
   getAll(): Record<string, any>
   /** Store a JSON value. undefined deletes the key. Keys are 1 to 200 characters, and all values together at most 1,048,576 characters of JSON. */
   set(key: string, value: unknown): Promise<void>
+  /**
+   * Set the value that `fn` makes from the stored value, with no other write to the key in between. Use it when the new
+   * value depends on the old one: `get` returns the old value until a `set` is saved, so hooks and event handlers that
+   * run at the same time overwrite each other with `get` and `set`. `fn` cannot be async. Returning undefined deletes the key.
+   */
+  update<T = any>(key: string, fn: (value: T | undefined) => T | undefined): Promise<void>
   delete(key: string): Promise<void>
 }
 
@@ -520,7 +532,13 @@ export interface PluginContext<Config extends FormValues = FormValues, UserConfi
   getConfig(): Config
   readonly libraryItems: {
     /** The library item as the API returns it, or null. Needs the "libraryItems" permission. */
-    get(id: string): Promise<LibraryItem | null>
+    get(
+      id: string,
+      options?: {
+        /** Return null for items this user cannot access. Pass context.user.id when you show the item to them. */
+        userId?: string
+      }
+    ): Promise<LibraryItem | null>
   }
   readonly users: PluginUsersApi<UserConfig>
   /** Aborts when the hook times out or the plugin stops. Pass it to fetch and other calls that take an AbortSignal. */
@@ -533,7 +551,7 @@ export interface PluginContext<Config extends FormValues = FormValues, UserConfi
 export interface UserHookContext<Config extends FormValues = FormValues, UserConfig extends FormValues = FormValues> extends PluginContext<Config, UserConfig> {
   readonly signal: AbortSignal
   /** The user who ran the action, opened the page, sent the request or saved their settings */
-  readonly user: PluginUser
+  readonly user: PluginHookUser
   /** That user's settings for the plugin, with defaults for fields they never saved */
   readonly userConfig: UserConfig
   /** The plugin's storage for that user */

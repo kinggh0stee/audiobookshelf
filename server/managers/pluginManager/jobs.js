@@ -70,12 +70,14 @@ class PluginManagerJobs {
    */
   async finishJob(plugin, job, state) {
     const runId = plugin.runId
+    /** @type {Promise<void>|null} When a job that timed out is really done */
+    let settled = null
     try {
-      const result = await this.callHook(plugin, 'onJob', {}, [job.name], { timeoutMs: this.jobTimeoutMs })
+      const result = await this.callHook(plugin, 'onJob', {}, [job.name], { timeoutMs: this.jobTimeoutMs, onTimeout: (promise) => (settled = promise) })
       state.finishedAt = Date.now()
       state.durationMs = state.finishedAt - state.startedAt
       state.success = result.success
-      state.message = result.message || (result.timedOut ? `Timed out after ${formatDuration(this.jobTimeoutMs)}` : result.threw ? 'The job threw an error, see the server log' : null)
+      state.message = result.message || (result.timedOut ? `Timed out after ${formatDuration(this.jobTimeoutMs)}. It runs again once this run has stopped. Reload the plugin to stop it now.` : result.threw ? 'The job threw an error, see the server log' : null)
       if (plugin.runId === runId && plugin.instance) {
         const jobNames = plugin.manifest.jobs.map((j) => j.name)
         const jobState = Object.fromEntries(Object.entries(isPlainObject(plugin.instance.jobState) ? plugin.instance.jobState : {}).filter(([name]) => jobNames.includes(name)))
@@ -83,9 +85,19 @@ class PluginManagerJobs {
         plugin.instance.changed('jobState', true)
         await plugin.instance.save()
       }
+    } catch (error) {
+      this.logPlugin(plugin, 'error', `Failed to save the last run of job "${job.name}" of plugin "${plugin.manifest.name}"`, error)
     } finally {
-      plugin.runningJobs.delete(job.name)
-      this.notifyJobChanged(plugin, job)
+      const markStopped = () => {
+        plugin.runningJobs.delete(job.name)
+        this.notifyJobChanged(plugin, job)
+      }
+      // The server stopped waiting for a job that timed out, but the job can ignore that. Until it is done,
+      // another run would do the same work at the same time.
+      if (settled) {
+        this.notifyJobChanged(plugin, job)
+        settled.then(markStopped)
+      } else markStopped()
     }
     this.logPlugin(plugin, state.success ? 'info' : 'warn', `Job "${job.name}" of plugin "${plugin.manifest.name}" ${state.success ? 'finished' : 'failed'} after ${state.durationMs} ms${state.message ? `: ${state.message}` : ''}`)
     return state

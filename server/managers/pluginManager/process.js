@@ -10,7 +10,7 @@ const ShareManager = require('../ShareManager')
 const RssFeedManager = require('../RssFeedManager')
 const { PANEL_EXTENSION_TARGETS } = require('../../utils/pluginManifest')
 const { clearRequireCache } = require('../../utils/pluginFiles')
-const { createPluginApiV1, createUserStorageApi } = require('../../utils/pluginApi')
+const { createPluginApiV1 } = require('../../utils/pluginApi')
 const { PluginProcess, HOST_PATH } = require('../../utils/pluginProcess')
 const { HOOK_NAMES, CRASH_WINDOW_MS, DATA_FOLDER_NAME, isPlainObject, realpathOrResolve, formatDuration } = require('./shared')
 
@@ -24,7 +24,7 @@ const { HOOK_NAMES, CRASH_WINDOW_MS, DATA_FOLDER_NAME, isPlainObject, realpathOr
 /** Running plugins: inside the server or in their own process, their context and server events. The methods are added to PluginManager. */
 class PluginManagerProcess {
   /**
-   * @param {PluginEntry} plugin
+   * @param {Pick<PluginEntry, 'manifest'>} plugin
    * @returns {boolean} the plugin runs in its own process. Plugins with the "fullAccess" permission,
    * and plugins written for API version 0, run inside the server process.
    */
@@ -141,7 +141,7 @@ class PluginManagerProcess {
       onSubscribe: (name) => {
         if (plugin.process !== pluginProcess || eventSubscriptions.has(name)) return
         if (!manifest.permissions.events.includes(name)) {
-          this.logPlugin(plugin, 'warn', `Plugin "${manifest.name}" tried to subscribe to "${name}" without the permission`)
+          pluginProcess.pluginLog.write('warn', `tried to subscribe to "${name}" without the permission`, 'server')
           return
         }
         try {
@@ -150,7 +150,7 @@ class PluginManagerProcess {
             this.subscribe(plugin, name, (payload) => pluginProcess.send({ type: 'event', name, payload }))
           )
         } catch (error) {
-          this.logPlugin(plugin, 'warn', `Plugin "${manifest.name}" cannot subscribe to "${name}": ${error.message}`)
+          pluginProcess.pluginLog.write('warn', `cannot subscribe to "${name}": ${error.message}`, 'server')
         }
       },
       onUnsubscribe: (name) => {
@@ -321,9 +321,7 @@ class PluginManagerProcess {
    */
   getContext(plugin, extra = {}) {
     if (plugin.manifest.apiVersion >= 1) {
-      const { userStorage, ...props } = extra
-      if (isPlainObject(userStorage)) props.userStorage = createUserStorageApi(this, plugin, userStorage.userId, userStorage.storage)
-      return createPluginApiV1(this, plugin, props)
+      return createPluginApiV1(this, plugin, extra)
     }
     return {
       Logger,
@@ -382,7 +380,7 @@ class PluginManagerProcess {
         return api.users.listWithConfig()
       case 'libraryItems.get':
         requirePermission('libraryItems')
-        return api.libraryItems.get(args.id)
+        return api.libraryItems.get(args.id, Object.prototype.hasOwnProperty.call(args, 'userId') ? { userId: args.userId } : undefined)
       default:
         throw new Error(`Unknown plugin API call "${method}"`)
     }

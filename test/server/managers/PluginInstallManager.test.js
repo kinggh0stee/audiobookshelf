@@ -13,6 +13,7 @@ const archiver = require('../../../server/libs/archiver')
 const PluginManager = require('../../../server/managers/PluginManager')
 const PluginRepositoryManager = require('../../../server/managers/PluginRepositoryManager')
 const PluginInstallManager = require('../../../server/managers/PluginInstallManager')
+const PluginSigningManager = require('../../../server/managers/PluginSigningManager')
 const { getKeyId } = require('../../../server/utils/pluginSignature')
 const { makeSigningKey, signFiles } = require('./pluginSigningTestUtils')
 const { validateDownloadUrl, cleanFilename, MAX_STAGED } = PluginInstallManager
@@ -308,6 +309,51 @@ describe('PluginInstallManager', () => {
       const record = await Database.pluginModel.findByPk(PLUGIN_ID)
       expect(record.source).to.include({ type: 'file', filename: 'zip-plugin.zip', version: '1.0.0', sha256: zipHash })
       expect(record.source).to.not.have.property('url')
+    })
+
+    it('should warn before a plugin from somewhere else or an older version replaces the installed one', async () => {
+      const stageLink = async (path, version) => PluginInstallManager.stageFromUrl((await serveZip(path, pluginFiles({ version }))).url)
+      const getWarnings = (staged) => PluginInstallManager.toStagedJSON(staged).warnings
+
+      const first = await stageLink('/author/plugin/v1/plugin.zip?token=secret', '1.0.0')
+      expect(getWarnings(first)).to.deep.equal([])
+      const { plugin } = await PluginInstallManager.installStaged(first.id, {})
+      expect(plugin.instance.source.url).to.equal(`${baseUrl}/author/plugin/v1/plugin.zip?…`)
+
+      // An update from the same place
+      const update = await stageLink('/author/plugin/v2/plugin.zip', '2.0.0')
+      expect(getWarnings(update)).to.deep.equal([])
+      await PluginInstallManager.installStaged(update.id, {})
+
+      const fork = await stageLink('/someone/plugin/v3/plugin.zip', '3.0.0')
+      expect(getWarnings(fork)).to.have.length(1)
+      expect(getWarnings(fork)[0]).to.match(/came from ".*\/author\/plugin\/v2\/plugin\.zip", and this version comes from somewhere else.*saved passwords/)
+
+      const { file } = await uploadZip(pluginFiles({ version: '1.5.0' }))
+      const older = await PluginInstallManager.stageFromUpload(file)
+      expect(getWarnings(older)).to.have.length(2)
+      expect(getWarnings(older)[1]).to.match(/^Version 1\.5\.0 is older than the installed version 2\.0\.0\./)
+
+      // The root user can still choose it, and the plugin's log keeps the warnings
+      expect((await PluginInstallManager.installStaged(older.id, {})).plugin.manifest.version).to.equal('1.5.0')
+      expect(PluginManager.logs.get(PLUGIN_ID).filter((entry) => entry.level === 'warn')).to.have.length(2)
+      expect(JSON.stringify([Logger.info.args, Logger.warn.args])).to.not.include('secret')
+    })
+
+    it('should warn when a trusted key replaces the key of the installed plugin, and not about the place when the key is the same', async () => {
+      const keyA = makeSigningKey()
+      const keyB = makeSigningKey()
+      const first = await PluginInstallManager.stageFromUrl((await serveZip('/plugin.zip', await signFiles(pluginFiles(), keyA.privateKey))).url)
+      await PluginInstallManager.installStaged(first.id, {})
+      await PluginSigningManager.addTrustedKey({ publicKey: keyB.publicKey, name: 'Other author' })
+
+      const sameAuthor = await PluginInstallManager.stageFromUpload((await uploadZip(await signFiles(pluginFiles({ version: '1.1.0' }), keyA.privateKey))).file)
+      expect(sameAuthor.warnings).to.deep.equal([])
+
+      const otherAuthor = await PluginInstallManager.stageFromUpload((await uploadZip(await signFiles(pluginFiles({ version: '1.1.0' }), keyB.privateKey))).file)
+      expect(otherAuthor.signatureRefusal).to.be.null
+      expect(otherAuthor.warnings).to.have.length(2)
+      expect(otherAuthor.warnings[1]).to.include(getKeyId(keyA.publicKey)).and.to.include(getKeyId(keyB.publicKey)).and.to.include('your trusted key "Other author"')
     })
 
     it('should leave a plugin waiting for approval unless its permissions were shown', async () => {
