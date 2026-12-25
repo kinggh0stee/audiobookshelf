@@ -126,8 +126,19 @@ async function isInPluginsFolder(outputDirectory) {
   if (!global.MetadataPath) return false
   const PluginManager = require('../managers/PluginManager')
   const foldCase = (path) => path.toUpperCase().toLowerCase()
-  const pluginsRealPath = await realpathOfClosestExisting(PluginManager.getDefaultPluginsPath())
-  const outputRealPath = await realpathOfClosestExisting(outputDirectory)
+  let pluginsRealPath
+  let outputRealPath
+  try {
+    pluginsRealPath = await realpathOfClosestExisting(PluginManager.getDefaultPluginsPath())
+    outputRealPath = await realpathOfClosestExisting(outputDirectory)
+  } catch (error) {
+    // The destination or one of its parents cannot be resolved (e.g. a parent with no search
+    // permission, EACCES/EPERM/EROFS, or a symlink loop). This check runs for every upload, before
+    // the later mkdir that upstream relied on to report such errors, so map it the same way here:
+    // a 403 "folder not writable" for a permission error, otherwise an invalid-path 400, rather
+    // than letting a raw error fall through to a bare 500.
+    throw notWritableUploadError(error) || new UploadError(400, UPLOAD_INVALID_PATH_MESSAGE)
+  }
   return isSameOrSubPath(foldCase(pluginsRealPath), foldCase(outputRealPath))
 }
 
