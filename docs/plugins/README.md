@@ -460,11 +460,7 @@ module.exports.onPage = async (context, pageName, request) => {
 
 module.exports.onPageAction = async (context, pageName, actionName, data) => {
   if (actionName === 'resolve') {
-    const reports = context.storage.get('reports') || []
-    await context.storage.set(
-      'reports',
-      reports.filter((r) => r.id !== data.rowId)
-    )
+    await context.storage.update('reports', (reports = []) => reports.filter((r) => r.id !== data.rowId))
     return { message: 'Report resolved' }
   }
   if (actionName === 'resolveAll') {

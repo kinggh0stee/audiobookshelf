@@ -377,10 +377,13 @@ function checkStorageKey(key) {
  * Key-value storage like the server's (pluginApi.js createStorageApi): reads come from a copy here,
  * writes go to the server, which saves them and sends back the saved object.
  *
- * @param {() => Object} read
- * @param {(change: { key: string, value?: * }) => Promise<void>} write
+ * @param {Object} backend
+ * @param {() => Object} backend.read
+ * @param {(change: { key: string, value?: * }) => Promise<void>} backend.write
+ * @param {(fn: () => Promise<void>) => Promise<void>} backend.enqueue runs fn after the earlier writes to the same storage
+ * @param {() => Promise<void>} [backend.refresh] gets the stored values again, when "read" can be behind
  */
-function createStorageApi(read, write) {
+function createStorageApi({ read, write, enqueue, refresh }) {
   return {
     get: (key) => {
       checkStorageKey(key)
@@ -390,15 +393,46 @@ function createStorageApi(read, write) {
     getAll: () => structuredClone(read()),
     set: async (key, value) => {
       checkStorageKey(key)
-      if (value === undefined) return write({ key })
+      if (value === undefined) return enqueue(() => write({ key }))
       const jsonValue = toJson(value)
       if (jsonValue === undefined) throw new Error('value must be JSON (string, number, boolean, null, array or object)')
-      return write({ key, value: jsonValue })
+      return enqueue(() => write({ key, value: jsonValue }))
+    },
+    update: async (key, fn) => {
+      checkStorageKey(key)
+      if (typeof fn !== 'function') throw new Error('update needs a function that returns the new value')
+      return enqueue(async () => {
+        if (refresh) await refresh()
+        const storage = read()
+        const value = fn(Object.prototype.hasOwnProperty.call(storage, key) ? structuredClone(storage[key]) : undefined)
+        if (value === undefined) return write({ key })
+        if (typeof value?.then === 'function') throw new Error('The function for update cannot be async: get what it needs first')
+        const jsonValue = toJson(value)
+        if (jsonValue === undefined) throw new Error('value must be JSON (string, number, boolean, null, array or object)')
+        return write({ key, value: jsonValue })
+      })
     },
     delete: async (key) => {
       checkStorageKey(key)
-      return write({ key })
+      return enqueue(() => write({ key }))
     }
+  }
+}
+
+/**
+ * @returns {(key: string, fn: () => Promise<void>) => Promise<void>} runs functions with the same key one after another
+ */
+function createQueues() {
+  /** @type {Map<string, Promise<void>>} */
+  const queues = new Map()
+  return (key, fn) => {
+    const result = (queues.get(key) || Promise.resolve()).then(fn)
+    const settled = result.catch(() => {})
+    queues.set(key, settled)
+    settled.then(() => {
+      if (queues.get(key) === settled) queues.delete(key)
+    })
+    return result
   }
 }
 
@@ -431,6 +465,7 @@ function startHost() {
   const runningHooks = new Map()
   /** @type {Map<string, Set<{ handler: Function }>>} */
   const eventHandlers = new Map()
+  const enqueueWrite = createQueues()
 
   const send = (message) => {
     if (channel.destroyed || !channel.writable) return
@@ -467,22 +502,29 @@ function startHost() {
    */
   const createUserStorageApi = (userId, storage) => {
     let snapshot = isPlainObject(storage) ? storage : {}
-    return createStorageApi(
-      () => snapshot,
-      async (change) => {
+    return createStorageApi({
+      read: () => snapshot,
+      write: async (change) => {
         const result = await callServer('userStorage.write', { userId, ...change })
+        snapshot = result.storage
+      },
+      enqueue: (fn) => enqueueWrite(`user:${userId}`, fn),
+      // Another hook can have changed the user's storage since this one started
+      refresh: async () => {
+        const result = await callServer('users.storage', { userId })
         snapshot = result.storage
       }
     })
   }
 
-  const pluginStorage = createStorageApi(
-    () => state.storage,
-    async (change) => {
+  const pluginStorage = createStorageApi({
+    read: () => state.storage,
+    write: async (change) => {
       const result = await callServer('storage.write', change)
       state.storage = result.storage
-    }
-  )
+    },
+    enqueue: (fn) => enqueueWrite('plugin', fn)
+  })
 
   const events = {
     on: (name, handler) => {

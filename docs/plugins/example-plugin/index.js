@@ -355,17 +355,13 @@ module.exports.onPage = async (context, pageName, request) => {
  */
 module.exports.onPageAction = async (context, pageName, actionName, data) => {
   if (actionName === 'resolve') {
-    const reports = getReports(context)
-    const remaining = reports.filter((r) => r.id !== data.rowId)
-    if (remaining.length === reports.length) return { error: 'This report was already resolved' }
-    await context.storage.set('reports', remaining)
+    if (!(await removeReports(context, (r) => r.id === data.rowId))) return { error: 'This report was already resolved' }
     context.log.info(`"${context.user.username}" resolved a report`)
     return { message: 'Report resolved' }
   }
 
   if (actionName === 'resolveAll') {
-    const count = getReports(context).length
-    await context.storage.set('reports', [])
+    const count = await removeReports(context, () => true)
     context.log.info(`"${context.user.username}" resolved all ${count} report(s)`)
     return { message: `Resolved ${count} report(s)` }
   }
