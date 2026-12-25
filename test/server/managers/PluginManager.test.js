@@ -684,6 +684,21 @@ module.exports.onConfigSave = async (context, config) => {
       expect(calls('other', 'shutdown')).to.have.length(1)
     })
 
+    it('should not keep the code of a stopped plugin in memory', async () => {
+      await writePlugin('example', exampleManifest())
+      await PluginManager.init({ pluginsPath, enabled: true })
+      const countModules = () =>
+        Object.values(require.cache)
+          .flatMap((cachedModule) => cachedModule.children)
+          .filter((child) => child.filename?.startsWith(pluginsPath)).length
+      const running = countModules()
+      expect(running).to.be.above(0)
+      for (let i = 0; i < 3; i++) await PluginManager.reloadPlugin(PLUGIN_ID)
+      expect(countModules()).to.equal(running)
+      await PluginManager.disablePlugin(PLUGIN_ID)
+      expect(countModules()).to.equal(0)
+    })
+
     it('reloadPlugin should load changed code once it is approved again', async () => {
       await writePlugin('example', exampleManifest())
       await PluginManager.init({ pluginsPath, enabled: true })
@@ -902,6 +917,35 @@ module.exports.onConfigSave = async (context, config) => {
         await storage.set('c', undefined)
         expect(storage.getAll()).to.deep.equal({ a: { list: [1, 2] } })
         expect(storage.get('missing')).to.be.undefined
+      })
+
+      it('should update a value from the stored one, with no other write in between', async () => {
+        const { storage } = getContext()
+        await Promise.all([1, 2, 3].map((item) => storage.update('list', (list = []) => [...list, item])))
+        expect(storage.get('list')).to.deep.equal([1, 2, 3])
+
+        expect(await storage.update('list', async () => []).catch((e) => e.message)).to.match(/cannot be async/)
+        expect(await storage.update('list', 'text').catch((e) => e.message)).to.match(/needs a function/)
+        expect(storage.get('list')).to.deep.equal([1, 2, 3])
+        await storage.update('list', () => undefined)
+        expect(storage.getAll()).to.deep.equal({})
+      })
+
+      it('should not let code of a stopped version replace what the new version stored', async () => {
+        const { storage, events } = getContext()
+        // Not awaited: saved before the plugin starts again
+        storage.set('version', 'one')
+        await PluginManager.reloadPlugin(PLUGIN_ID)
+        const current = calls('example', 'init')[1].args[0]
+        expect(current.storage.get('version')).to.equal('one')
+        await current.storage.set('version', 'two')
+
+        // As in a timer that was not cleared, where an error would stop the server
+        await storage.set('version', 'old')
+        await storage.delete('version')
+        events.on('libraryItem.added', () => {})
+        expect((await Database.pluginModel.findByPk(PLUGIN_ID)).extraData).to.deep.equal({ version: 'two' })
+        expect(Logger.warn.args.filter(([message]) => /still ran code after it was stopped/.test(message))).to.have.length(1)
       })
 
       it('should refuse values that are not JSON, bad keys and too much data', async () => {

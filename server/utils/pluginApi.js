@@ -11,6 +11,9 @@ const STORAGE_KEY_MAX_LENGTH = 200
 
 const isPlainObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value)
 
+/** Plugins that were told that they still run after they were stopped */
+const stoppedRuns = new WeakSet()
+
 /**
  * @typedef {import('../managers/PluginManager').PluginEntry} PluginEntry
  *
@@ -49,6 +52,23 @@ function toJsonValue(value) {
 function createPluginApiV1(manager, entry, extra = {}) {
   const { manifest } = entry
   const prefix = `[Plugin:${manifest.name}]`
+  const { runId } = entry
+
+  /**
+   * Code of a plugin inside the server goes on after it was stopped, for example a timer that it did not clear.
+   * Its writes would replace what the new version of the plugin stored, so they are left out. They do not throw,
+   * because an error in a timer stops the server.
+   *
+   * @returns {boolean}
+   */
+  const isStopped = () => {
+    if (entry.runId === runId) return false
+    if (!stoppedRuns.has(entry)) {
+      stoppedRuns.add(entry)
+      Logger.warn(`[PluginManager] Plugin "${manifest.name}" still ran code after it was stopped. What it stores is not saved. Stop its timers and other work in "shutdown", or restart the server.`)
+    }
+    return true
+  }
 
   const getStorage = () => (isPlainObject(entry.instance?.extraData) ? entry.instance.extraData : {})
 
@@ -57,7 +77,8 @@ function createPluginApiV1(manager, entry, extra = {}) {
    *
    * @param {(storage: Object) => Object} update returns the new storage
    */
-  const writeStorage = (update) => {
+  const writeStorage = async (update) => {
+    if (isStopped()) return
     const write = (entry.storageQueue || Promise.resolve()).then(async () => {
       if (!entry.instance) throw new Error('Plugin has no database record')
       const storage = update({ ...getStorage() })
@@ -95,7 +116,7 @@ function createPluginApiV1(manager, entry, extra = {}) {
     },
     events: {
       names: manager.eventNames,
-      on: (name, handler) => manager.subscribe(entry, name, handler)
+      on: (name, handler) => (isStopped() ? () => {} : manager.subscribe(entry, name, handler))
     },
     storage: {
       get: (key) => {

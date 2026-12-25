@@ -312,7 +312,9 @@ module.exports.onConfigSave = async (context, config) => {
 
 `onAction` and `onConfigSave` return `{ message }` to show a message, or `{ error }` to fail. Saved settings keys that are not form fields are kept.
 
-When a plugin stops, its event handlers are removed for you. Stop your own timers and close connections in `shutdown`, or they keep running in the server after the plugin was disabled or updated.
+When a plugin stops, its event handlers are removed for you. Stop your own timers and close connections in `shutdown`, or they keep running in the server after the plugin was disabled or updated. That also goes for hooks it added to the models in `internals.Database`, listeners on `internals.SocketAuthority` and servers it started. So for these plugins **Disable** and **Uninstall** only stop what `shutdown` stops; restart the server to be sure. What such leftover code stores with `context.storage` is not saved, and the server logs a warning, so an old version cannot replace what the new one stored.
+
+An `init` that fails or takes too long is not undone either: `shutdown` is not called, and timers and hooks that `init` already set up keep running. Do what can fail first, and set up timers last.
 
 If a hook or an event handler throws, the error is logged and the server keeps running. Errors from code that runs outside hooks and event handlers, such as a timer or a promise you do not await, are not caught for you. Catch them yourself: **an unhandled promise rejection stops the server.**
 
@@ -370,20 +372,20 @@ module.exports.init = async (context) => {
 
 Plugins without `apiVersion`, like the ones written for the first proposal in discussion #3744, get server internals instead of the plugin API. They keep working, but they use parts of the server that can change in any release, so new plugins should use version 1.
 
-| Property          | Description                                                                                                                                                                    |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Logger`          | Server logger (`Logger.info`, `Logger.warn`, `Logger.error`, `Logger.debug`)                                                                                                   |
-| `Database`        | Server database, e.g. `Database.libraryItemModel`, `Database.mediaProgressModel` (Sequelize models)                                                                            |
-| `SocketAuthority` | Emit socket events to clients                                                                                                                                                  |
-| `TaskManager`     | Show tasks in the web client                                                                                                                                                   |
-| `ShareManager`    | Media item shares                                                                                                                                                              |
-| `RssFeedManager`  | RSS feeds                                                                                                                                                                      |
-| `PodcastManager`  | Podcast episode downloads                                                                                                                                                      |
-| `pluginInstance`  | The plugin's Sequelize record. `pluginInstance.config` holds the settings. `pluginInstance.extraData` is free storage for the plugin; set it and call `pluginInstance.save()`. |
-| `manifest`        | The validated manifest                                                                                                                                                         |
-| `pluginPath`      | Absolute path of the plugin folder                                                                                                                                             |
-| `user`            | `onAction` only: the user who ran the action (Sequelize record)                                                                                                                |
-| `libraryItem`     | `onAction` only, for `item.*` targets: the library item (Sequelize record)                                                                                                     |
+| Property          | Description                                                                                                                                                                                                                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Logger`          | Server logger (`Logger.info`, `Logger.warn`, `Logger.error`, `Logger.debug`)                                                                                                                                                                                                               |
+| `Database`        | Server database, e.g. `Database.libraryItemModel`, `Database.mediaProgressModel` (Sequelize models)                                                                                                                                                                                        |
+| `SocketAuthority` | Emit socket events to clients                                                                                                                                                                                                                                                              |
+| `TaskManager`     | Show tasks in the web client                                                                                                                                                                                                                                                               |
+| `ShareManager`    | Media item shares                                                                                                                                                                                                                                                                          |
+| `RssFeedManager`  | RSS feeds                                                                                                                                                                                                                                                                                  |
+| `PodcastManager`  | Podcast episode downloads                                                                                                                                                                                                                                                                  |
+| `pluginInstance`  | The plugin's Sequelize record. `pluginInstance.config` holds the settings. `pluginInstance.extraData` is free storage for the plugin: set it to a **new** object and call `pluginInstance.save()`. A change inside the object it already has, like `extraData.list.push(1)`, is not saved. |
+| `manifest`        | The validated manifest                                                                                                                                                                                                                                                                     |
+| `pluginPath`      | Absolute path of the plugin folder                                                                                                                                                                                                                                                         |
+| `user`            | `onAction` only: the user who ran the action (Sequelize record)                                                                                                                                                                                                                            |
+| `libraryItem`     | `onAction` only, for `item.*` targets: the library item (Sequelize record)                                                                                                                                                                                                                 |
 
 Sequelize hooks that a version 0 plugin adds in `init`, for example on `Database.mediaProgressModel`, are not removed when the plugin stops. Remove them in `shutdown`, or use version 1 and server events.
 

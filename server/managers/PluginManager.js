@@ -554,6 +554,8 @@ class PluginManager {
     for (const unsubscribe of plugin.subscriptions.splice(0)) unsubscribe()
     plugin.module = null
     clearRequireCache(await this.getFolderPaths(plugin))
+    // Writes the plugin made before it stopped are saved before it can start again and read its storage
+    await plugin.storageQueue
   }
 
   /** Stop all running plugins, e.g. when the server stops. Does not change whether they are enabled. */
