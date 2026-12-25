@@ -380,6 +380,12 @@ export interface PluginUser {
   type: AccountType
 }
 
+/** The user a hook runs for */
+export interface PluginHookUser extends PluginUser {
+  /** What the user can do on the server. Check these before you change something for them. */
+  permissions: { update: boolean; delete: boolean; download: boolean; upload: boolean }
+}
+
 export interface MediaProgress {
   id: string
   userId: string
@@ -519,7 +525,13 @@ export interface PluginContext<Config extends FormValues = FormValues, UserConfi
   getConfig(): Config
   readonly libraryItems: {
     /** The library item as the API returns it, or null. Needs the "libraryItems" permission. */
-    get(id: string): Promise<LibraryItem | null>
+    get(
+      id: string,
+      options?: {
+        /** Return null for items this user cannot access. Pass context.user.id when you show the item to them. */
+        userId?: string
+      }
+    ): Promise<LibraryItem | null>
   }
   readonly users: PluginUsersApi<UserConfig>
   /** Aborts when the hook times out or the plugin stops. Pass it to fetch and other calls that take an AbortSignal. */
@@ -532,7 +544,7 @@ export interface PluginContext<Config extends FormValues = FormValues, UserConfi
 export interface UserHookContext<Config extends FormValues = FormValues, UserConfig extends FormValues = FormValues> extends PluginContext<Config, UserConfig> {
   readonly signal: AbortSignal
   /** The user who ran the action, opened the page, sent the request or saved their settings */
-  readonly user: PluginUser
+  readonly user: PluginHookUser
   /** That user's settings for the plugin, with defaults for fields they never saved */
   readonly userConfig: UserConfig
   /** The plugin's storage for that user */
