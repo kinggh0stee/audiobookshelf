@@ -6,6 +6,7 @@ const Path = require('path')
 const fs = require('fs/promises')
 const crypto = require('crypto')
 const http = require('http')
+const fsExtra = require('../../../server/libs/fsExtra')
 const { symlinkFolder } = require('../symlinkTestUtils')
 
 const Database = require('../../../server/Database')
@@ -690,6 +691,21 @@ module.exports.onConfigSave = async (context, config) => {
       expect(calls('other', 'shutdown')).to.have.length(1)
     })
 
+    it('should not keep the code of a stopped plugin in memory', async () => {
+      await writePlugin('example', exampleManifest())
+      await PluginManager.init({ pluginsPath, enabled: true })
+      const countModules = () =>
+        Object.values(require.cache)
+          .flatMap((cachedModule) => cachedModule.children)
+          .filter((child) => child.filename?.startsWith(pluginsPath)).length
+      const running = countModules()
+      expect(running).to.be.above(0)
+      for (let i = 0; i < 3; i++) await PluginManager.reloadPlugin(PLUGIN_ID)
+      expect(countModules()).to.equal(running)
+      await PluginManager.disablePlugin(PLUGIN_ID)
+      expect(countModules()).to.equal(0)
+    })
+
     it('reloadPlugin should load changed code once it is approved again', async () => {
       await writePlugin('example', exampleManifest())
       await PluginManager.init({ pluginsPath, enabled: true })
@@ -841,7 +857,7 @@ module.exports.onConfigSave = async (context, config) => {
       await PluginManager.runAction(plugin, PluginManager.getExtension(plugin, 'report'), { user, libraryItem }, { reason: 'x' })
 
       const [context] = calls('example', 'onAction')[0].args
-      expect(context.user).to.deep.equal({ id: 'u1', username: 'user', type: 'user' })
+      expect(context.user).to.deep.equal({ id: 'u1', username: 'user', type: 'user', permissions: { update: false, delete: false, download: false, upload: false } })
       expect(context.libraryItem).to.deep.equal({ id: 'li1', media: {} })
     })
 
@@ -909,6 +925,41 @@ module.exports.onConfigSave = async (context, config) => {
         await storage.set('c', undefined)
         expect(storage.getAll()).to.deep.equal({ a: { list: [1, 2] } })
         expect(storage.get('missing')).to.be.undefined
+      })
+
+      it('should update a value from the stored one, with no other write in between', async () => {
+        const { storage } = getContext()
+        await Promise.all([1, 2, 3].map((item) => storage.update('list', (list = []) => [...list, item])))
+        expect(storage.get('list')).to.deep.equal([1, 2, 3])
+
+        expect(await storage.update('list', async () => []).catch((e) => e.message)).to.match(/cannot be async/)
+        expect(await storage.update('list', 'text').catch((e) => e.message)).to.match(/needs a function/)
+        expect(storage.get('list')).to.deep.equal([1, 2, 3])
+        await storage.update('list', () => undefined)
+        expect(storage.getAll()).to.deep.equal({})
+      })
+
+      it('should not let code of a stopped version replace what the new version stored', async () => {
+        const { storage, events, users } = getContext()
+        await Database.userModel.create({ id: 'u1', username: 'user', pash: 'hash', type: 'user', isActive: true, permissions: {}, bookmarks: [], extraData: {} })
+        const userStorage = await users.storage('u1')
+        await userStorage.set('version', 'one')
+        // Not awaited: saved before the plugin starts again
+        storage.set('version', 'one')
+        await PluginManager.reloadPlugin(PLUGIN_ID)
+        const current = calls('example', 'init')[1].args[0]
+        expect(current.storage.get('version')).to.equal('one')
+        await current.storage.set('version', 'two')
+
+        // As in a timer that was not cleared, where an error would stop the server
+        await storage.set('version', 'old')
+        await storage.delete('version')
+        await userStorage.set('version', 'old')
+        await (await users.storage('u1')).set('version', 'old')
+        events.on('libraryItem.added', () => {})
+        expect((await Database.pluginModel.findByPk(PLUGIN_ID)).extraData).to.deep.equal({ version: 'two' })
+        expect(await (await current.users.storage('u1')).get('version')).to.equal('one')
+        expect(Logger.warn.args.filter(([message]) => /still ran code after it was stopped/.test(message))).to.have.length(1)
       })
 
       it('should refuse values that are not JSON, bad keys and too much data', async () => {
@@ -1028,6 +1079,53 @@ module.exports.onConfigSave = async (context, config) => {
       expect(after.version).to.equal('1.0.0')
       expect(after.approvedHash).to.equal(before.approvedHash)
       expect(after.source).to.be.null
+    })
+
+    it('should keep a disabled plugin stopped when it is updated', async () => {
+      await writePlugin('example', exampleManifest())
+      await PluginManager.reloadAll()
+      await PluginManager.disablePlugin(PLUGIN_ID)
+
+      const { plugin, message, needsApproval } = await PluginManager.installPluginFromFolder(await writeInstallFolder(exampleManifest({ version: '2.0.0' })), { source })
+      expect(plugin.status).to.equal('disabled')
+      expect(plugin.manifest.version).to.equal('2.0.0')
+      expect(needsApproval).to.be.false
+      expect(message).to.match(/still disabled/)
+      expect(calls('example', 'init')).to.have.length(1)
+
+      // The new version is approved
+      expect((await PluginManager.enablePlugin(PLUGIN_ID)).status).to.equal('running')
+    })
+
+    it('should keep the installed version when its folder cannot be moved', async () => {
+      await writePlugin('example', exampleManifest())
+      await PluginManager.reloadAll()
+      const folder = await writeInstallFolder(exampleManifest({ version: '2.0.0' }))
+      const move = fsExtra.move
+      sinon.stub(fsExtra, 'move').callsFake((from, to) => (from === Path.join(pluginsPath, 'example') ? Promise.reject(new Error('EBUSY: resource busy or locked')) : move(from, to)))
+
+      const error = await PluginManager.installPluginFromFolder(folder, { source }).catch((e) => e)
+      expect(error.status).to.equal(500)
+      expect(error.message).to.match(/so it was kept: EBUSY/)
+      const plugin = PluginManager.getLoadedPlugin(PLUGIN_ID)
+      expect(plugin.manifest.version).to.equal('1.0.0')
+      expect(plugin.status).to.equal('running')
+    })
+
+    it('should say where the installed version is when it cannot be put back', async () => {
+      await writePlugin('example', exampleManifest())
+      await PluginManager.reloadAll()
+      const folder = await writeInstallFolder(exampleManifest({ version: '2.0.0' }))
+      const move = fsExtra.move
+      sinon.stub(fsExtra, 'move').callsFake((from, to) => (to === Path.join(pluginsPath, 'example') ? Promise.reject(new Error('EBUSY: resource busy or locked')) : move(from, to)))
+
+      const error = await PluginManager.installPluginFromFolder(folder, { source }).catch((e) => e)
+      expect(error.message).to.match(/Failed to move the plugin into the plugins folder/)
+      // Shown on the Plugins page, not gone from it
+      expect(PluginManager.plugins.map((plugin) => [plugin.dirname, plugin.status])).to.deep.equal([['example', 'failed']])
+      const [backupName] = (await fs.readdir(pluginsPath)).filter((name) => name.startsWith('.backup-'))
+      expect(Logger.error.args.some(([message]) => message.includes(backupName) && message.includes('move them to'))).to.be.true
+      expect((await Database.pluginModel.findByPk(PLUGIN_ID)).version).to.equal('1.0.0')
     })
 
     it('should keep a new plugin that fails to start and say why', async () => {
@@ -1196,7 +1294,7 @@ for (const hook of ['onAction', 'onPanel', 'onJob', 'onRequest', 'onMetadataSear
         expect(await getPanel()).to.deep.equal({ panel: { title: 'Ratings', text: null, rows: [{ label: 'Average', value: '4.5' }], links: [{ label: 'Open', url: 'https://example.com/book' }] } })
         const [context, extensionName, target] = lastCall('onPanel').args
         expect([extensionName, target]).to.deep.equal(['info', 'item.detail.panel'])
-        expect(context.user).to.deep.equal({ id: reader.id, username: 'reader', type: 'user' })
+        expect(context.user).to.deep.equal({ id: reader.id, username: 'reader', type: 'user', permissions: { update: false, delete: false, download: true, upload: false } })
         expect(context.userConfig).to.deep.equal({ shelf: 'to-read' })
         expect(context.libraryItem).to.deep.equal({ id: 'li1' })
       })
@@ -1245,7 +1343,36 @@ for (const hook of ['onAction', 'onPanel', 'onJob', 'onRequest', 'onMetadataSear
         expect(await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).to.include({ success: false, message: 'The job threw an error, see the server log' })
         PluginManager.jobTimeoutMs = 30
         behave({ onJob: 'hang' })
-        expect(await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).to.include({ success: false, message: 'Timed out after 0.03 seconds' })
+        expect(await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).to.include({ success: false, message: 'Timed out after 0.03 seconds. It runs again once this run has stopped.' })
+      })
+
+      it('should not run a job again while a run that timed out goes on', async () => {
+        PluginManager.jobTimeoutMs = 30
+        let finish = null
+        behave({ onJob: () => new Promise((resolve) => (finish = resolve)) })
+        const state = await PluginManager.startJob(plugin, 'sync', { trigger: 'schedule' })
+        expect(state.success).to.be.false
+
+        // Admins see the failure, and that it is still running
+        const job = PluginManager.getJobJSON(plugin, plugin.manifest.jobs[0])
+        expect(job.isRunning).to.be.true
+        expect(job.lastRun.message).to.match(/Timed out/)
+        plugin.jobTasks[0].now()
+        await flushEvents()
+        expect(calls('features', 'onJob')).to.have.length(1)
+
+        finish()
+        await waitForJob()
+        behave({ onJob: () => ({ message: 'ok' }) })
+        expect(await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).to.include({ success: true, message: 'ok' })
+      })
+
+      it('should finish a job and log why when its last run cannot be saved', async () => {
+        sinon.stub(plugin.instance, 'save').rejects(new Error('SQLITE_BUSY'))
+        behave({ onJob: () => ({ message: 'ok' }) })
+        expect((await PluginManager.startJob(plugin, 'sync', { trigger: 'manual' })).success).to.be.true
+        expect(plugin.runningJobs.size).to.equal(0)
+        expect(Logger.error.calledWithMatch(/Failed to save the last run of job "sync"/)).to.be.true
       })
 
       it('should not run a job twice at the same time', async () => {
@@ -1310,6 +1437,7 @@ for (const hook of ['onAction', 'onPanel', 'onJob', 'onRequest', 'onMetadataSear
         expect(PluginManager.checkUserCanUseRoute(reader, route('admin'))).to.be.false
         expect(PluginManager.checkUserCanUseRoute(admin, route('admin'))).to.be.true
         expect(PluginManager.checkUserCanUseRoute(admin, route('root'))).to.be.false
+        expect(PluginManager.checkUserCanUseRoute(admin, route('something else'))).to.be.false
       })
 
       it('should pass the request and user to onRequest and check the response', async () => {

@@ -10,6 +10,7 @@ const { isSameOrSubPath } = require('../utils/fileUtils')
 const { validatePluginManifest, getDefaultFormValues, redactSecrets } = require('../utils/pluginManifest')
 const { hashPluginFolder, clearRequireCache } = require('../utils/pluginFiles')
 const { PluginError } = require('../utils/pluginError')
+const { redactUrlQuery } = require('../utils/pluginUrls')
 const { PluginHookError } = require('../utils/pluginProcess')
 const { OPTIONAL_HOOKS, HOOK_NAMES, INSTALL_TEMP_PREFIX, BACKUP_TEMP_PREFIX, DOWNLOAD_TEMP_PREFIX, isPlainObject, realpathOrResolve, formatDuration, withTimeout } = require('./pluginManager/shared')
 
@@ -592,6 +593,8 @@ class PluginManager {
     plugin.process = null
     if (pluginProcess) await pluginProcess.stop()
     clearRequireCache(await this.getFolderPaths(plugin))
+    // Writes the plugin made before it stopped are saved before it can start again and read its storage
+    if (plugin.manifest) await this.storageQueues.get(`plugin:${plugin.manifest.id}`)
   }
 
   /** Stop all running plugins, e.g. when the server stops. Does not change whether they are enabled. */
@@ -614,15 +617,31 @@ class PluginManager {
 
   /**
    * Read the plugin folders again and start the plugins that are approved and enabled.
-   * Used after a backup is restored, and by the root user to pick up plugins copied into the plugins folder.
+   * Used by the root user to pick up plugins copied into the plugins folder.
    */
   reloadAll() {
+    return this.whileStopped(async () => {})
+  }
+
+  /**
+   * Stop all plugins, run `fn`, then read the plugin folders again and start the plugins that are approved and
+   * enabled, also when `fn` fails. No plugin is started, stopped or installed meanwhile.
+   *
+   * @template T
+   * @param {() => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  whileStopped(fn) {
+    if (!this.enabled) return fn()
     return this.runExclusive(async () => {
-      if (!this.enabled) return
       await this.stopAll()
-      this.plugins = []
-      await this.loadAll()
-      this.notifyPluginsChanged()
+      try {
+        return await fn()
+      } finally {
+        this.plugins = []
+        await this.loadAll()
+        this.notifyPluginsChanged()
+      }
     })
   }
 
@@ -812,7 +831,8 @@ class PluginManager {
       wasApproved: !!instance?.approvedHash,
       isEnabled: !!instance?.isEnabled,
       hasRecord: !!instance,
-      source: instance?.source || null,
+      // The link of the repository can have an access token in it
+      source: instance?.source ? { ...instance.source, ...(instance.source.repositoryUrl ? { repositoryUrl: redactUrlQuery(instance.source.repositoryUrl) } : {}) } : null,
       manifest,
       config,
       secretsSet,

@@ -71,9 +71,10 @@ class PluginManagerHooks {
    * @param {any[]} args arguments after the context
    * @param {Object} [options]
    * @param {number} [options.timeoutMs]
+   * @param {((settled: Promise<void>) => void)|null} [options.onTimeout] Called when the hook times out, with when it is really done
    * @returns {Promise<{ ok: true, value: * } | { ok: false, timedOut: boolean }>}
    */
-  async runHook(plugin, hookName, contextProps, args, { timeoutMs = this.hookTimeoutMs } = {}) {
+  async runHook(plugin, hookName, contextProps, args, { timeoutMs = this.hookTimeoutMs, onTimeout = null } = {}) {
     if ((!plugin.module && !plugin.process) || !plugin.hooks.has(hookName)) {
       Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" cannot run ${hookName}: the plugin is not running or has no ${hookName} hook`)
       return { ok: false, timedOut: false }
@@ -82,6 +83,7 @@ class PluginManagerHooks {
     plugin.hookControllers.add(controller)
     // Stop waiting for the hook when the plugin stops
     const stopped = new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(new PluginStoppedError(`stopped while ${hookName} was running`)), { once: true }))
+    let hookPromise = null
     try {
       const hookPromise = this.invokeHook(plugin, hookName, contextProps, args, controller.signal)
       const value = await withTimeout(Promise.race([hookPromise, stopped]), timeoutMs, `${hookName} timed out after ${formatDuration(timeoutMs)}`)
@@ -90,6 +92,12 @@ class PluginManagerHooks {
       if (error instanceof TimeoutError) {
         controller.abort(error)
         Logger.error(`[PluginManager] Plugin "${plugin.manifest.name}" ${error.message}`)
+        // The hook goes on until it is done, or until its process stops
+        const settled = hookPromise.then(
+          () => {},
+          () => {}
+        )
+        onTimeout?.(settled)
         return { ok: false, timedOut: true }
       }
       if (error instanceof PluginStoppedError) {
@@ -116,6 +124,7 @@ class PluginManagerHooks {
    * @param {any[]} args
    * @param {Object} [options]
    * @param {number} [options.timeoutMs]
+   * @param {(settled: Promise<void>) => void} [options.onTimeout] see runHook
    * @returns {Promise<PluginHookResult>}
    */
   async callHook(plugin, hookName, contextProps, args, options) {
@@ -158,7 +167,8 @@ class PluginManagerHooks {
   async getUserContext(plugin, user) {
     const userData = await this.getUserData(plugin, user.id)
     return {
-      user: toPlainUser(user),
+      // What the user can do on the server, so plugins can refuse the same
+      user: { ...toPlainUser(user), permissions: { update: !!user.canUpdate, delete: !!user.canDelete, download: !!user.canDownload, upload: !!user.canUpload } },
       userConfig: this.getUserConfig(plugin, userData),
       // Becomes context.userStorage, the storage API (see getContext)
       userStorage: { userId: user.id, storage: isPlainObject(userData?.storage) ? structuredClone(userData.storage) : {} }

@@ -88,9 +88,18 @@ async function hashPluginFolder(folderPath, { maxFiles = HASH_MAX_FILES, maxByte
  */
 function clearRequireCache(folderPaths) {
   const prefixes = [...new Set(folderPaths)].map((folderPath) => Path.resolve(folderPath) + Path.sep)
+  const removed = new Set()
   for (const key of Object.keys(require.cache)) {
     if (prefixes.some((prefix) => key.startsWith(prefix))) {
+      removed.add(require.cache[key])
       delete require.cache[key]
+    }
+  }
+  if (!removed.size) return
+  // The module that required the plugin still lists it, which would keep every old version in memory
+  for (const cachedModule of Object.values(require.cache)) {
+    if (cachedModule?.children?.some((child) => removed.has(child))) {
+      cachedModule.children = cachedModule.children.filter((child) => !removed.has(child))
     }
   }
 }

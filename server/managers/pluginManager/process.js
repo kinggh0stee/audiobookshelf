@@ -10,7 +10,7 @@ const ShareManager = require('../ShareManager')
 const RssFeedManager = require('../RssFeedManager')
 const { PANEL_EXTENSION_TARGETS } = require('../../utils/pluginManifest')
 const { clearRequireCache } = require('../../utils/pluginFiles')
-const { createPluginApiV1, createUserStorageApi } = require('../../utils/pluginApi')
+const { createPluginApiV1 } = require('../../utils/pluginApi')
 const { PluginProcess, HOST_PATH } = require('../../utils/pluginProcess')
 const { HOOK_NAMES, CRASH_WINDOW_MS, DATA_FOLDER_NAME, isPlainObject, realpathOrResolve, formatDuration } = require('./shared')
 
@@ -318,9 +318,7 @@ class PluginManagerProcess {
    */
   getContext(plugin, extra = {}) {
     if (plugin.manifest.apiVersion >= 1) {
-      const { userStorage, ...props } = extra
-      if (isPlainObject(userStorage)) props.userStorage = createUserStorageApi(this, plugin, userStorage.userId, userStorage.storage)
-      return createPluginApiV1(this, plugin, props)
+      return createPluginApiV1(this, plugin, extra)
     }
     return {
       Logger,

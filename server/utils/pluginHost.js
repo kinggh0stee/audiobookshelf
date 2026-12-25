@@ -270,7 +270,7 @@ function startHost() {
         const result = await callServer('userStorage.write', { userId, ...change })
         snapshot = result.storage
       }
-    )
+    })
   }
 
   const pluginStorage = createStorageApi(
