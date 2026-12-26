@@ -170,8 +170,9 @@ class PluginProcess extends EventEmitter {
       const ready = waitFor('ready')
       // fork needs the ipc slot (fd 3), but the plugin host closes that channel at startup so raw
       // bytes written to it cannot crash the server. fd 4 is a dedicated pipe for our framed messages
-      // (see frameMessage); stdout/stderr stay for the plugin's logs.
-      this.child = fork(HOST_PATH, [], { execArgv, env, cwd, stdio: ['ignore', 'pipe', 'pipe', 'ipc', 'pipe'] })
+      // (see frameMessage); stdout/stderr stay for the plugin's logs. It is "overlapped" because the plugin
+      // host opens it with net.Socket, which hangs on Windows with a normal pipe. Elsewhere it is the same as "pipe".
+      this.child = fork(HOST_PATH, [], { execArgv, env, cwd, stdio: ['ignore', 'pipe', 'pipe', 'ipc', 'overlapped'] })
       this.channel = this.child.stdio[4]
       const readMessages = createMessageReader(
         (message) => this.handleMessage(message),
