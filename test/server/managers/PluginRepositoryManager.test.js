@@ -177,6 +177,29 @@ describe('PluginRepositoryManager', () => {
       expect(await fs.readFile(Path.join(outputPath, 'big.txt'), 'utf8')).to.equal(big)
     })
 
+    // archiver writes "/" and cleans up "../" in names, so the bytes are patched
+    const renameEntry = (zip, from, to) => Buffer.from(zip.toString('latin1').split(from).join(to), 'latin1')
+
+    it('should extract zips with backslashes in the names, as Compress-Archive in PowerShell 5.1 writes them', async () => {
+      const zip = await createZip({ 'manifest.json': '{}', 'lib/a/b.js': 'deep' })
+      await extract(renameEntry(zip, 'lib/a/b.js', 'lib\\a\\b.js'))
+      expect((await fs.readdir(outputPath)).sort()).to.deep.equal(['lib', 'manifest.json'])
+      expect(await fs.readFile(Path.join(outputPath, 'lib', 'a', 'b.js'), 'utf8')).to.equal('deep')
+    })
+
+    it('should refuse names that lead out of the folder, with slashes or backslashes, before writing anything', async () => {
+      const zip = await createZip({ 'manifest.json': '{}', 'AAA/evil.js': 'pwned' })
+      // As long as "AAA/evil.js", because the zip has the length of the name
+      const names = ['../aevil.js', '..\\aevil.js', 'a/../../b.j', 'a\\..\\..\\b.j', 'a/..\\..\\b.j', '/AA/evil.js', '\\AA\\evil.js', '\\\\A\\evil.js', 'C:\\Aevil.js', 'C:AAevil.js']
+      for (const name of names) {
+        const error = await extract(renameEntry(zip, 'AAA/evil.js', name)).catch((e) => e)
+        expect(error, name).to.be.instanceOf(Error)
+        expect(error.message, name).to.equal(`The plugin download is not a usable zip file: Malicious entry: ${name}`)
+      }
+      expect(await fs.readdir(outputPath)).to.deep.equal([])
+      expect((await fs.readdir(tempDir)).sort()).to.deep.equal(['out', 'plugin.zip'])
+    })
+
     it('should stop at the declared size of a file that unpacks to more', async () => {
       // archiver sets the data descriptor flag, for which node-stream-zip does not check sizes
       const zip = await createZip({ 'bomb.bin': Buffer.alloc(20 * 1024 * 1024) })
