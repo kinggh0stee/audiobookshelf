@@ -827,9 +827,12 @@ module.exports.onConfigSave = async (context, config) => {
       expect(PluginManager.loadError).to.include(devPluginsPath)
     })
 
-    describe('reloading when files change', () => {
+    describe('reloading when files change', function () {
+      // File events can take seconds on Windows while the computer is busy
+      this.timeout(30000)
+
       /** Wait until check() returns true */
-      async function waitFor(check, timeoutMs = 5000) {
+      async function waitFor(check, timeoutMs = 10000) {
         const start = Date.now()
         while (!check()) {
           if (Date.now() - start > timeoutMs) throw new Error('Timed out waiting for development plugins to reload')
