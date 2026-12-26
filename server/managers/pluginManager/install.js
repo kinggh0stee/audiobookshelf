@@ -10,6 +10,20 @@ const { INSTALL_TEMP_PREFIX, BACKUP_TEMP_PREFIX, DOWNLOAD_TEMP_PREFIX } = requir
  * @typedef {import('../PluginManager').PluginEntry} PluginEntry
  */
 
+/**
+ * Move the installed version of a plugin to another name in the plugins folder, completely or not at all.
+ * When a rename is refused, fs.move copies the folder and then deletes the original. Windows refuses it while a
+ * program has one of the files open, and the delete then stops at that file, with other files already gone.
+ *
+ * @param {string} fromPath
+ * @param {string} toPath
+ */
+async function moveInstalledVersion(fromPath, toPath) {
+  // On Windows this waits up to a minute for open files (graceful-fs)
+  if (process.platform === 'win32') await fs.rename(fromPath, toPath)
+  else await fs.move(fromPath, toPath)
+}
+
 /** Installing plugins, checking signatures and reloading development plugins. The methods are added to PluginManager. */
 class PluginManagerInstall {
   /** @returns {Promise<string>} path of a new empty temporary folder in the plugins folder */
@@ -92,7 +106,7 @@ class PluginManagerInstall {
         this.plugins = this.plugins.filter((p) => p !== existing)
         const newBackupPath = Path.join(this.pluginsPath, `${BACKUP_TEMP_PREFIX}${existing.dirname}-${Date.now()}`)
         try {
-          await fs.move(existing.path, newBackupPath)
+          await moveInstalledVersion(existing.path, newBackupPath)
           backupPath = newBackupPath
         } catch (error) {
           // For example a file that is open on Windows, or a folder the server cannot write
