@@ -344,7 +344,9 @@ describe('LibraryItemController', () => {
 
     it('should not let browsers show files that could be a web page', async () => {
       sinon.stub(PluginManager, 'enabled').value(true)
-      for (const filename of ['a.html', 'a.HTM', 'a.xhtml', 'a.svg', 'a.xml', 'a.unknown', 'noextension', 'ü "b".html']) {
+      // Windows does not allow quotes in file names
+      const specialName = process.platform === 'win32' ? 'ü b.html' : 'ü "b".html'
+      for (const filename of ['a.html', 'a.HTM', 'a.xhtml', 'a.svg', 'a.xml', 'a.unknown', 'noextension', specialName]) {
         expect(await getHeaders('file', filename), filename).to.deep.equal({ isDownload: true, nosniff: true })
       }
       // Browsers would guess the type of this one from what is in it
