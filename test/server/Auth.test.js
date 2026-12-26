@@ -2,9 +2,12 @@ const { expect } = require('chai')
 const { Sequelize } = require('sequelize')
 const sinon = require('sinon')
 
-// Auth before Database, as in Server.js: Database requires Auth, so loading Database first leaves Auth with an empty Database
-const Auth = require('../../server/Auth')
+// Database requires Auth and Auth requires Database. Auth first, as in Server.js, so the modules it loads get the whole Database.
+// When another test file loaded Database first, Auth kept an empty Database: load it again now that Database is loaded
+require('../../server/Auth')
 const Database = require('../../server/Database')
+delete require.cache[require.resolve('../../server/Auth')]
+const Auth = require('../../server/Auth')
 const PluginManager = require('../../server/managers/PluginManager')
 const ServerSettings = require('../../server/objects/settings/ServerSettings')
 const EmailSettings = require('../../server/objects/settings/EmailSettings')

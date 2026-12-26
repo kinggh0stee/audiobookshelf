@@ -7,6 +7,7 @@ const { execFile } = require('child_process')
 
 const { hashPluginFolderWithContent } = require('../../../server/utils/pluginFiles')
 const { normalizePublicKey, getKeyId, signRelease, verifyPluginSignature, getSignatureRefusal, SIGNATURE_FILENAME } = require('../../../server/utils/pluginSignature')
+const { symlinkFile } = require('../symlinkTestUtils')
 
 const SIGN_TOOL_PATH = Path.resolve(process.cwd(), 'docs/plugins/sign-plugin.js')
 const signTool = require(SIGN_TOOL_PATH)
@@ -170,9 +171,13 @@ describe('pluginSignature', () => {
       await fs.mkdir(Path.join(dir, 'a b'))
       await fs.writeFile(Path.join(dir, 'a b', 'Z.txt'), 'z')
       await fs.writeFile(Path.join(dir, 'B.js'), 'b')
-      await fs.symlink(Path.join(dir, 'lib', 'util.js'), Path.join(dir, 'linked.js'))
       await fs.writeFile(Path.join(dir, SIGNATURE_FILENAME), '{}')
       await fs.writeFile(Path.join(dir, 'lib', SIGNATURE_FILENAME), 'signed like any other file below the top')
+      expect(signTool.hashPluginContent(dir)).to.equal((await hashPluginFolderWithContent(dir)).contentHash)
+    })
+
+    it('should follow symlinks as the server does', async function () {
+      if (!(await symlinkFile(Path.join(dir, 'lib', 'util.js'), Path.join(dir, 'linked.js')))) this.skip()
       expect(signTool.hashPluginContent(dir)).to.equal((await hashPluginFolderWithContent(dir)).contentHash)
     })
 
@@ -185,7 +190,8 @@ describe('pluginSignature', () => {
 
         const keygen = await run(['keygen', '--out', keyPath])
         expect(keygen.code, keygen.stderr).to.equal(0)
-        expect((await fs.stat(keyPath)).mode & 0o077).to.equal(0)
+        // Windows has no file modes: the key file gets the permissions of its folder
+        if (process.platform !== 'win32') expect((await fs.stat(keyPath)).mode & 0o077).to.equal(0)
         const publicKey = keygen.stdout.match(/Public key: (\S+)/)[1]
         expect(normalizePublicKey(publicKey)).to.equal(publicKey)
         expect((await run(['keygen', '--out', keyPath])).stderr).to.match(/already exists/)

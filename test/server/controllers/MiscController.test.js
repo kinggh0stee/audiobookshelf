@@ -5,6 +5,7 @@ const os = require('os')
 const Path = require('path')
 const fs = require('fs/promises')
 const fsExtra = require('../../../server/libs/fsExtra')
+const { symlinkFolder } = require('../symlinkTestUtils')
 
 const Database = require('../../../server/Database')
 const PluginManager = require('../../../server/managers/PluginManager')
@@ -1294,7 +1295,7 @@ describe('upload path collisions', () => {
     it('refuses an upload that reaches the plugins folder through a symlink, even before the plugins folder exists', async () => {
       global.MetadataPath = Path.join(root, 'metadata')
       await fs.mkdir(global.MetadataPath)
-      await fs.symlink(global.MetadataPath, Path.join(folder.path, 'link'), 'dir')
+      await symlinkFolder(global.MetadataPath, Path.join(folder.path, 'link'))
 
       const res = mockRes()
       await MiscController.handleUpload(pluginUploadRequest({ author: 'link', series: 'plugins', title: 'uploaded' }), res)
@@ -1307,7 +1308,7 @@ describe('upload path collisions', () => {
     it('refuses the plugins folder in any letter case', async () => {
       global.MetadataPath = Path.join(root, 'metadata')
       await fs.mkdir(global.MetadataPath)
-      await fs.symlink(global.MetadataPath, Path.join(folder.path, 'link'), 'dir')
+      await symlinkFolder(global.MetadataPath, Path.join(folder.path, 'link'))
 
       for (const series of ['PLUGINS', 'Plugins', 'pluginſ']) {
         const res = mockRes()

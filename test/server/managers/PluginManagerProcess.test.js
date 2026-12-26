@@ -420,9 +420,17 @@ describe('PluginManager with plugins in their own process', function () {
       expect(init.internals).to.match(/only available to plugins with the "fullAccess" permission/)
       // Nothing from the server's environment but the basics
       expect(init.env.ABS_PLUGIN_TEST_SECRET).to.be.undefined
-      expect(Object.keys(init.env)).to.satisfy((keys) => keys.every((key) => ['NODE_ENV', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'TZ', 'LANG', 'LC_ALL'].includes(key)))
+      const envNames = ['NODE_ENV', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'TZ', 'LANG', 'LC_ALL']
+      // Node.js copies the ones Windows programs need from the server when they are missing
+      const windowsEnvNames = ['SystemRoot', 'windir', 'SystemDrive', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'PATH', 'USERNAME', 'USERDOMAIN', 'LOGONSERVER']
+      if (process.platform === 'win32') envNames.push(...windowsEnvNames)
+      expect(Object.keys(init.env)).to.satisfy((keys) => keys.every((key) => envNames.includes(key)))
       expect(init.env.HOME).to.equal(dataPath)
       expect(init.env.TMPDIR).to.equal(Path.join(dataPath, 'tmp'))
+      if (process.platform === 'win32') {
+        expect(init.env).to.include({ USERPROFILE: dataPath, PATH: '', USERNAME: '', USERDOMAIN: '', LOGONSERVER: '' })
+        expect(init.env.HOMEDRIVE + init.env.HOMEPATH).to.equal(dataPath)
+      }
       expect((await fs.stat(Path.join(dataPath, 'tmp'))).isDirectory()).to.be.true
     })
 

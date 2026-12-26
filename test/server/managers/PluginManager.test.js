@@ -7,6 +7,7 @@ const fs = require('fs/promises')
 const crypto = require('crypto')
 const http = require('http')
 const fsExtra = require('../../../server/libs/fsExtra')
+const { symlinkFolder } = require('../symlinkTestUtils')
 
 const Database = require('../../../server/Database')
 const Logger = require('../../../server/Logger')
@@ -384,7 +385,7 @@ module.exports.onConfigSave = async (context, config) => {
     it('should compare real paths so a symlinked library folder is caught', async () => {
       await writePlugin('example', exampleManifest())
       const symlinkPath = `${pluginsPath}-link`
-      await fs.symlink(pluginsPath, symlinkPath, 'dir')
+      await symlinkFolder(pluginsPath, symlinkPath)
       try {
         await addLibraryFolder(symlinkPath)
         await expectNoPluginsLoaded(symlinkPath)
@@ -643,12 +644,12 @@ module.exports.onConfigSave = async (context, config) => {
       const outside = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-plugins-outside-'))
       try {
         await fs.writeFile(Path.join(outside, 'lib.js'), 'one')
-        await fs.symlink(outside, Path.join(dir, 'lib'), 'dir')
+        await symlinkFolder(outside, Path.join(dir, 'lib'))
         const hash = await hashPluginFolder(dir)
         await fs.writeFile(Path.join(outside, 'lib.js'), 'two')
         expect(await hashPluginFolder(dir)).to.not.equal(hash)
 
-        await fs.symlink(dir, Path.join(outside, 'loop'), 'dir')
+        await symlinkFolder(dir, Path.join(outside, 'loop'))
         let error = await hashPluginFolder(dir).catch((e) => e)
         expect(error.message).to.match(/Symlink loop/)
         await fs.rm(Path.join(outside, 'loop'))
@@ -747,7 +748,7 @@ module.exports.onConfigSave = async (context, config) => {
       const outside = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-plugins-outside-'))
       try {
         await writePlugin('example', exampleManifest(), TEST_PLUGIN_INDEX, { approve: false, basePath: outside })
-        await fs.symlink(Path.join(outside, 'example'), Path.join(pluginsPath, 'example'), 'dir')
+        await symlinkFolder(Path.join(outside, 'example'), Path.join(pluginsPath, 'example'))
         await approveInDb(PLUGIN_ID, await hashPluginFolder(Path.join(pluginsPath, 'example')))
         await PluginManager.init({ pluginsPath, enabled: true })
         expect(PluginManager.getLoadedPlugin(PLUGIN_ID)).to.not.be.null
@@ -919,7 +920,7 @@ module.exports.onConfigSave = async (context, config) => {
         const sourcePath = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-dev-plugin-source-'))
         try {
           const pluginPath = await writePlugin('example', exampleManifest(), TEST_PLUGIN_INDEX, { approve: false, basePath: sourcePath })
-          await fs.symlink(pluginPath, Path.join(devPluginsPath, 'example'), 'dir')
+          await symlinkFolder(pluginPath, Path.join(devPluginsPath, 'example'))
           await devInit()
           expect(calls('example', 'init')).to.have.length(1)
 
@@ -1301,7 +1302,7 @@ module.exports.onConfigSave = async (context, config) => {
       const outside = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-plugins-outside-'))
       try {
         await writePlugin('example', exampleManifest(), TEST_PLUGIN_INDEX, { approve: false, basePath: outside })
-        await fs.symlink(Path.join(outside, 'example'), Path.join(pluginsPath, 'example'), 'dir')
+        await symlinkFolder(Path.join(outside, 'example'), Path.join(pluginsPath, 'example'))
         await PluginManager.reloadAll()
         folder = await writeInstallFolder(exampleManifest({ version: '2.0.0' }))
         const error = await PluginManager.installPluginFromFolder(folder, { source }).catch((e) => e)
