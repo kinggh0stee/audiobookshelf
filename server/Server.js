@@ -1,6 +1,7 @@
 const Path = require('path')
 const Sequelize = require('sequelize')
 const express = require('express')
+const querystring = require('querystring')
 const http = require('http')
 const util = require('util')
 const fs = require('./libs/fsExtra')
@@ -265,6 +266,18 @@ class Server {
     await this.init()
 
     const app = express()
+    // Keep query values as strings. If a key is repeated, use the first value.
+    app.set('query parser', (str) => {
+      // https://nodejs.org/api/querystring.html#querystringparsestr-sep-eq-options
+      const query = querystring.parse(str)
+      // If a key is repeated, use the first value
+      for (const key of Object.keys(query)) {
+        if (Array.isArray(query[key])) {
+          query[key] = query[key][0]
+        }
+      }
+      return query
+    })
 
     app.use((req, res, next) => {
       // Limits who can show the web app in a frame and, with plugins on, what frames in the web app can show
