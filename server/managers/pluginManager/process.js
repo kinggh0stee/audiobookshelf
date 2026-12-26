@@ -108,6 +108,9 @@ class PluginManagerProcess {
         if (process.env[name]) env[name] = process.env[name]
       }
       env.USERPROFILE = dataPath
+      // Node.js copies these from the server's environment when they are missing, so set them all
+      const homeDrive = Path.parse(dataPath).root.replace(/[\\/]+$/, '')
+      Object.assign(env, { HOMEDRIVE: homeDrive, HOMEPATH: dataPath.slice(homeDrive.length), PATH: '', USERNAME: '', USERDOMAIN: '', LOGONSERVER: '' })
     }
     if (process.pkg) {
       for (const [name, value] of Object.entries(process.env)) {
