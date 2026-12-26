@@ -96,6 +96,17 @@ function toHttpUrl(value, baseUrl) {
 class InsecureRedirectError extends Error {}
 
 /**
+ * @param {string} name name of an entry in a plugin zip
+ * @returns {string} its path in the plugin folder, with "/" between folders. Some Windows programs write "\" in zips, for example Compress-Archive in PowerShell 5.1.
+ * @throws {Error} if the path leads out of the plugin folder
+ */
+function getZipEntryPath(name) {
+  const path = name.replace(/\\/g, '/')
+  if (/^\w+:|^\/|(^|\/)\.\.(\/|$)/.test(path)) throw new Error(`Malicious entry: ${name}`)
+  return path
+}
+
+/**
  * Get a url and follow its redirects. A https url must not redirect to http, where anyone on the network path could
  * change the answer, and send the server on to a https url of their own. So every redirect is checked, not only the last.
  * axios has a hook for that, but setting it turns off the HTTP(S)_PROXY settings for the redirects.
@@ -578,7 +589,8 @@ class PluginRepositoryManager {
    * @throws {Error}
    */
   async extractZip(zipPath, outputPath) {
-    const zip = new StreamZip.async({ file: zipPath })
+    // getZipEntryPath checks the names: node-stream-zip refuses every name with a backslash
+    const zip = new StreamZip.async({ file: zipPath, skipEntryNameValidation: true })
     try {
       const entries = Object.values(await zip.entries())
       if (entries.length > ZIP_MAX_ENTRIES) throw new Error(`it has more than ${ZIP_MAX_ENTRIES} files`)
@@ -586,9 +598,10 @@ class PluginRepositoryManager {
       if (uncompressedBytes > ZIP_MAX_UNCOMPRESSED_BYTES) {
         throw new Error(`its files are bigger than ${Math.round(ZIP_MAX_UNCOMPRESSED_BYTES / 1024 / 1024)} MB`)
       }
+      // All names are checked before anything is written
+      const entryPaths = new Map(entries.map((entry) => [entry, getZipEntryPath(entry.name)]))
       for (const entry of entries) {
-        // node-stream-zip refused names with "..", backslashes and absolute paths when it read the entries
-        const entryPath = Path.join(outputPath, entry.name)
+        const entryPath = Path.join(outputPath, entryPaths.get(entry))
         if (entry.isDirectory) {
           await fs.ensureDir(entryPath)
           continue
