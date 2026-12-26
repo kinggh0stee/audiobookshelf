@@ -125,6 +125,20 @@ function withTimeout(promise, ms, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
 
+/**
+ * Move the installed version of a plugin to another name in the plugins folder, completely or not at all.
+ * When a rename is refused, fs.move copies the folder and then deletes the original. Windows refuses it while a
+ * program has one of the files open, and the delete then stops at that file, with other files already gone.
+ *
+ * @param {string} fromPath
+ * @param {string} toPath
+ */
+async function moveInstalledVersion(fromPath, toPath) {
+  // On Windows this waits up to a minute for open files (graceful-fs)
+  if (process.platform === 'win32') await fs.rename(fromPath, toPath)
+  else await fs.move(fromPath, toPath)
+}
+
 class PluginManager {
   constructor() {
     /** Plugins are opt-in with env ALLOW_PLUGINS=1 */
@@ -801,7 +815,7 @@ class PluginManager {
         this.plugins = this.plugins.filter((p) => p !== existing)
         const newBackupPath = Path.join(this.pluginsPath, `${BACKUP_TEMP_PREFIX}${existing.dirname}-${Date.now()}`)
         try {
-          await fs.move(existing.path, newBackupPath)
+          await moveInstalledVersion(existing.path, newBackupPath)
           backupPath = newBackupPath
         } catch (error) {
           // For example a file that is open on Windows, or a folder the server cannot write

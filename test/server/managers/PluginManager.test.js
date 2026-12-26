@@ -1081,20 +1081,31 @@ module.exports.onConfigSave = async (context, config) => {
       expect((await PluginManager.enablePlugin(PLUGIN_ID)).status).to.equal('running')
     })
 
-    it('should keep the installed version when its folder cannot be moved', async () => {
-      await writePlugin('example', exampleManifest())
-      await PluginManager.reloadAll()
-      const folder = await writeInstallFolder(exampleManifest({ version: '2.0.0' }))
-      const move = fsExtra.move
-      sinon.stub(fsExtra, 'move').callsFake((from, to) => (from === Path.join(pluginsPath, 'example') ? Promise.reject(new Error('EBUSY: resource busy or locked')) : move(from, to)))
+    // fs.move copies the folder and then deletes it when Windows refuses the rename. With a file open, that leaves
+    // only a part of the installed version, so there it must only be renamed.
+    for (const [platform, method, message] of [
+      ['linux', 'move', 'EBUSY: resource busy or locked'],
+      ['win32', 'rename', 'EPERM: operation not permitted']
+    ]) {
+      it(`should keep the installed version when its folder cannot be moved, on ${platform}`, async () => {
+        await writePlugin('example', exampleManifest())
+        await PluginManager.reloadAll()
+        const folder = await writeInstallFolder(exampleManifest({ version: '2.0.0' }))
+        const filesBefore = (await fs.readdir(Path.join(pluginsPath, 'example'))).sort()
+        const original = fsExtra[method]
+        sinon.stub(fsExtra, method).callsFake((from, to) => (from === Path.join(pluginsPath, 'example') ? Promise.reject(Object.assign(new Error(message), { code: message.split(':')[0] })) : original(from, to)))
+        sinon.stub(process, 'platform').value(platform)
 
-      const error = await PluginManager.installPluginFromFolder(folder, { source }).catch((e) => e)
-      expect(error.status).to.equal(500)
-      expect(error.message).to.match(/so it was kept: EBUSY/)
-      const plugin = PluginManager.getLoadedPlugin(PLUGIN_ID)
-      expect(plugin.manifest.version).to.equal('1.0.0')
-      expect(plugin.status).to.equal('running')
-    })
+        const error = await PluginManager.installPluginFromFolder(folder, { source }).catch((e) => e)
+        expect(error.status).to.equal(500)
+        expect(error.message).to.include(`so it was kept: ${message}`)
+        const plugin = PluginManager.getLoadedPlugin(PLUGIN_ID)
+        expect(plugin.manifest.version).to.equal('1.0.0')
+        expect(plugin.status).to.equal('running')
+        expect((await fs.readdir(Path.join(pluginsPath, 'example'))).sort()).to.deep.equal(filesBefore)
+        expect((await fs.readdir(pluginsPath)).filter((name) => name.startsWith('.backup-'))).to.deep.equal([])
+      })
+    }
 
     it('should say where the installed version is when it cannot be put back', async () => {
       await writePlugin('example', exampleManifest())
