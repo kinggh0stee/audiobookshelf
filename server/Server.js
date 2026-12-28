@@ -15,7 +15,7 @@ const is = require('./libs/requestIp/isJs')
 const fileUtils = require('./utils/fileUtils')
 const { sweepUploadTempFiles } = require('./utils/fileUploadMiddleware')
 const { toNumber } = require('./utils/index')
-const { getRequestOrigin } = require('./utils/requestUtils')
+const { getRequestOrigin, parseQueryString } = require('./utils/requestUtils')
 const { getWebAppSecurityPolicy } = require('./utils/pluginFrames')
 const Logger = require('./Logger')
 
@@ -311,6 +311,7 @@ class Server {
     await this.init()
 
     const app = express()
+    app.set('query parser', parseQueryString)
 
     app.use((req, res, next) => {
       // Limits who can show the web app in a frame and, with plugins on, what frames in the web app can show
